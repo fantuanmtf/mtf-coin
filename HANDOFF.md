@@ -1,38 +1,55 @@
-# MtF Coin 本地测试链打包说明
+# MtF Coin 交接与离线验证
 
-这个压缩包包含：
-
-- `src/`、`scripts/`、`assets/`、`metadata/`：发币和测试脚本
-- `node_modules/`：已经装好的 Node 依赖，解压后可直接运行
-- `.local/mpl_token_metadata.so`：Metaplex Token Metadata 程序
-- `.local/test-ledger/`：本地测试链账本
-- `.local/smoke-payer.json`、`.local/smoke-recipient.json`：测试用钱包（仅测试，不要用于主网）
-- `.local/solana-src/target/release/solana-test-validator`：从源码编译的 Solana 1.18.26 本地验证器
-- `logs/`：编译日志和本地链冒烟测试日志
-- `deployment.json`：最近一次本地链测试的公开地址和交易签名
-
-## 快速验证
-
-要求：Linux x86_64，已安装 Node.js 20+。
+这个仓库的默认发布物是**源码包**，不是带 `node_modules`、验证器二进制和测试私钥的巨型压缩包。
 
 ```bash
-tar -xJf mtf-coin-handoff-*.tar.xz
-cd mtf-coin
-
-SOLANA_TEST_VALIDATOR="$PWD/.local/solana-src/target/release/solana-test-validator" \
-  bash scripts/smoke-local.sh
+npm run package
 ```
 
-脚本会：
+`scripts/package.sh` 只会打包当前 `HEAD` 里被 git 跟踪的文件，并生成：
 
-1. 启动本地验证器（端口 8899，`--reset` 重建测试账本）
-2. 给测试钱包空投 2 SOL
-3. 创建 mint、收款方 ATA、mint 1,000,000 枚代币
-4. 写入 Metaplex metadata
-5. 把 mint authority 转给收款方，撤销 freeze authority
-6. 校验 mint、ATA、metadata 和全部交易签名
+- `dist/<name>-<version>-source.tar.xz`
+- `dist/<name>-<version>-source.tar.xz.sha256`
 
-成功时最后会打印 `SMOKE_TEST_OK`。日志会写到 `logs/smoke-local-*.log`，验证器日志写到 `logs/validator-*.log`。
+它不会包含 `node_modules/`、`.env`、keypair、`deployments/`、`logs/`、`.local/` 或 validator 二进制。工作区不干净时会拒绝打包；只有明确想打包 `HEAD` 时才用 `ALLOW_DIRTY=1`。
+
+## 本地快速验证
+
+要求：Linux x86_64、Node.js 20+。
+
+```bash
+npm ci
+npm run fetch:mpl
+npm run smoke:local
+```
+
+如果本机没有 `solana-test-validator`，先运行：
+
+```bash
+npm run get:solana
+```
+
+`smoke:local` 会自动查找：
+
+- `.local/solana-release/bin/solana-test-validator`
+- `.local/solana-src/target/release/solana-test-validator`
+- `.local/solana-src/validator/solana-test-validator`
+- `PATH` 里的 `solana-test-validator`
+
+成功时最后会打印 `SMOKE_TEST_OK`。日志在 `logs/smoke-local-*.log`，validator 日志在 `logs/validator-*.log`。
+
+## 本地 smoke 做了什么
+
+1. 启动本地验证器（端口 8899，`--reset` 重建测试账本）；
+2. 加载 `.local/mpl_token_metadata.so`；
+3. 给一次性测试钱包空投 SOL；
+4. 用真实的 `src/create-token.js --local --confirm` 部署 `token.config.json`；
+5. 把供应量铸造到测试收款地址；
+6. 写入 Metaplex metadata；
+7. 默认撤销 mint/freeze authority；
+8. 用 `scripts/verify-deployment.js` 独立复核链上状态和全部交易签名。
+
+状态文件在 `.local/smoke-local-state/<timestamp>/` 下，每个部署一个文件，不覆盖旧记录。测试私钥只存在于 `.local/`，已被 gitignore，绝对不要用于主网。
 
 ## 如果验证器不能运行
 
@@ -57,33 +74,30 @@ cargo build --release -p solana-validator --bin solana-test-validator
 
 ## 主网部署
 
-这个包只做了本地链测试，没有主网部署。主网需要：
+主网需要：
 
-- 一个有 SOL 余额的 keypair
-- 收款钱包地址
-- 可访问的 metadata JSON / 图片 URL
-- 可用的主网 RPC
+- 一个有 SOL 余额的 keypair（文件权限必须是 `600`）；
+- 收款钱包地址；
+- 可公开访问、内容与 `metadata/token.json` 完全一致的 HTTPS metadata；
+- 可用的主网 RPC。
 
-参考 `.env.example` 和 `README.md`。主网命令：
+先阅读 [docs/MAINNET_CHECKLIST.md](docs/MAINNET_CHECKLIST.md)，然后：
 
 ```bash
 CLUSTER=mainnet-beta I_MEAN_MAINNET=yes npm run create:mainnet
 ```
 
+主网真实运行会：
+
+- 先读取 RPC 的 genesis hash，确认它确实是 mainnet-beta；
+- 要求 `I_MEAN_MAINNET=yes`；
+- 校验 metadata 公网内容；
+- 写入 `deployments/` 下的独立状态文件；
+- 任一步失败都保留状态，可用 `--resume <state-file>` 继续，不会自动重新发一个 mint。
+
 ## 安全说明
 
-`.local/smoke-payer.json` 和 `.local/smoke-recipient.json` 是测试钱包，里面的 SOL 只在本地测试链有效。不要把它们用于主网，也不要把主网私钥打进压缩包。`deployment.json` 只包含公开地址和签名，不包含私钥。
-
-## 校验
-
-同目录下有：
-
-- `mtf-coin-handoff-*.tar.xz.sha512`
-- `mtf-coin-handoff-*.tar.xz.sha256`
-
-校验命令：
-
-```bash
-sha512sum -c mtf-coin-handoff-*.tar.xz.sha512
-sha256sum -c mtf-coin-handoff-*.tar.xz.sha256
-```
+- 不要把主网私钥、`.env`、RPC API key 打进任何压缩包。
+- `deployments/` 下的状态文件只包含公开地址、签名和脱敏后的 RPC 信息；自定义 RPC URL 不会写入状态。
+- 旧版本的根目录 `deployment.json` 不再使用，已被 gitignore。
+- 发布前检查 `git status`，确认没有把本地测试产物加入暂存区。

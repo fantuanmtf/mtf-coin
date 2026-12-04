@@ -1,273 +1,335 @@
+#!/usr/bin/env node
+/**
+ * MtF Coin deployment entry point.
+ *
+ * Safety order:
+ *   1. validate local config and token identity
+ *   2. connect and verify the chain by genesis hash
+ *   3. preflight the public metadata document
+ *   4. create a per-run state file (never overwrite)
+ *   5. run the resumable deployment engine
+ */
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
 import {
   Connection,
-  Keypair,
   LAMPORTS_PER_SOL,
   PublicKey,
-  Transaction,
-  TransactionInstruction,
 } from '@solana/web3.js';
-import {
-  AuthorityType,
-  createMint,
-  getAccount,
-  getMint,
-  getOrCreateAssociatedTokenAccount,
-  mintTo,
-  setAuthority,
-} from '@solana/spl-token';
-import { createUmi } from '@metaplex-foundation/umi-bundle-defaults';
-import { keypairIdentity } from '@metaplex-foundation/umi';
-import {
-  createMetadataAccountV3,
-  findMetadataPda,
-  mplTokenMetadata,
-} from '@metaplex-foundation/mpl-token-metadata';
-import { loadConfig, printHelp } from './config.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = path.resolve(__dirname, '..');
-const DEPLOYMENT_FILE = path.join(ROOT, 'deployment.json');
-const MIN_BALANCE_LAMPORTS = 0.02 * LAMPORTS_PER_SOL;
+import {
+  ROOT,
+  loadConfig,
+  printHelp,
+} from './config.js';
+import { createWeb3Chain } from './deploy/web3-chain.js';
+import { deployToken } from './deploy/engine.js';
+import {
+  buildMetadataDocument,
+  metadataHash,
+  preflightMetadata,
+  validateMetadataDocument,
+} from './metadata.js';
+import {
+  assertExpectedNetwork,
+  assertMainnetConfirmation,
+  getGenesisHash,
+} from './network.js';
+import {
+  createDeploymentId,
+  createStateStore,
+  redactRpcUrl,
+} from './state.js';
 
-function section(step, message) {
-  console.log(`\n[${step}] ${message}`);
+const PACKAGE = JSON.parse(
+  fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+);
+const METADATA_FILE = path.join(ROOT, 'metadata', 'token.json');
+const MIN_BALANCE_LAMPORTS = 0.03 * LAMPORTS_PER_SOL;
+
+function log(message = '') {
+  console.log(message);
 }
 
-function writeState(state) {
-  fs.writeFileSync(DEPLOYMENT_FILE, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
-  console.log(`State written to ${DEPLOYMENT_FILE}`);
+function rpcLabel(config) {
+  const redacted = redactRpcUrl(config.rpcUrl);
+  if (redacted.custom) {
+    return 'custom endpoint (URL redacted; set RPC_URL to reuse)';
+  }
+  return redacted.url;
 }
 
-async function ensureBalance(connection, payer, { airdrop, cluster }) {
-  const balance = await connection.getBalance(payer.publicKey);
-  console.log(`Payer:   ${payer.publicKey.toBase58()}`);
-  console.log(`Balance: ${(balance / LAMPORTS_PER_SOL).toFixed(6)} SOL`);
+function authorityLabel({ revoke, recipient }) {
+  return revoke ? 'revoke' : `transfer to ${recipient}`;
+}
 
-  if (balance >= MIN_BALANCE_LAMPORTS) return;
+function explorerUrl(cluster, mint) {
+  if (cluster === 'local') {
+    return null;
+  }
+  const suffix = cluster === 'mainnet-beta' ? '' : `?cluster=${cluster}`;
+  return `https://explorer.solana.com/address/${mint}${suffix}`;
+}
 
-  if (cluster === 'devnet' && airdrop) {
-    section('airdrop', 'Requesting 2 SOL from the devnet faucet...');
-    const signature = await connection.requestAirdrop(payer.publicKey, 2 * LAMPORTS_PER_SOL);
-    const latest = await connection.getLatestBlockhash();
-    await connection.confirmTransaction({ signature, ...latest }, 'confirmed');
-    console.log(`Airdrop confirmed: ${signature}`);
+function printPlan(config) {
+  log('MtF Coin deployment plan');
+  log('========================');
+  log(`Token:            ${config.name} (${config.symbol})`);
+  log(`Decimals:         ${config.decimals}`);
+  log(`Supply:           ${config.supply}`);
+  log(`Cluster:          ${config.cluster}`);
+  log(`RPC:              ${rpcLabel(config)}`);
+  log(`Payer:            ${config.payer}`);
+  log(`Recipient:        ${config.recipient}`);
+  log(`Update authority: ${config.updateAuthority}`);
+  log(`Mint authority:   ${authorityLabel({
+    revoke: config.revokeMintAuthority,
+    recipient: config.recipient,
+  })}`);
+  log(`Freeze authority: ${authorityLabel({
+    revoke: config.revokeFreezeAuthority,
+    recipient: config.recipient,
+  })}`);
+  log(`Metadata mutable: ${config.immutableMetadata ? 'no' : 'yes'}`);
+  log(`Metadata URI:     ${config.metadataUri}`);
+  log(`Image:            ${config.image}`);
+  log(`State directory:  ${config.stateDir}`);
+  if (config.resumePath) {
+    log(`Resume state:     ${config.resumePath}`);
+  }
+  for (const warning of config.warnings) {
+    log(`WARNING: ${warning}`);
+  }
+}
+
+function loadCanonicalMetadata(config) {
+  let raw;
+  try {
+    raw = fs.readFileSync(METADATA_FILE, 'utf8');
+  } catch (error) {
+    throw new Error(
+      `unable to read ${METADATA_FILE}: ${error.message}. Run "npm run metadata:build" first.`,
+    );
+  }
+
+  let document;
+  try {
+    document = JSON.parse(raw);
+  } catch {
+    throw new Error(`${METADATA_FILE} is not valid JSON`);
+  }
+
+  validateMetadataDocument(document, config.token);
+  const expected = buildMetadataDocument(config.token);
+  if (metadataHash(document) !== metadataHash(expected)) {
+    throw new Error(
+      'metadata/token.json does not match token.config.json; run "npm run metadata:build" and commit the result',
+    );
+  }
+
+  return { document, sha256: metadataHash(document) };
+}
+
+async function resolveMetadata(config, { allowRemoteFailure = false } = {}) {
+  const local = loadCanonicalMetadata(config);
+
+  // A local validator intentionally has no public HTTPS metadata host. The
+  // local file is still checked against token.config.json before use.
+  if (config.cluster === 'local' && process.env.SKIP_METADATA_PREFLIGHT === '1') {
+    log('Metadata:         local preflight only (SKIP_METADATA_PREFLIGHT=1)');
+    return local;
+  }
+
+  try {
+    log('Preflight:        fetching public metadata...');
+    const remote = await preflightMetadata({
+      token: { ...config.token, metadataUri: config.metadataUri },
+      expectedDocument: local.document,
+      metadataUri: config.metadataUri,
+    });
+    log(`Metadata SHA-256: ${remote.sha256}`);
+    return remote;
+  } catch (error) {
+    if (allowRemoteFailure) {
+      log(`WARNING: metadata preflight failed: ${error.message}`);
+      log('Dry-run continues with the local metadata document.');
+      return local;
+    }
+    throw new Error(
+      `metadata preflight failed: ${error.message}. ` +
+        'The metadata URI must be public HTTPS and match metadata/token.json.',
+    );
+  }
+}
+
+async function confirmNetwork(config, connection) {
+  let genesisHash;
+  try {
+    genesisHash = await getGenesisHash(connection);
+  } catch (error) {
+    throw new Error(`unable to read genesis hash from RPC: ${error.message}`);
+  }
+
+  const network = assertExpectedNetwork({
+    expectedCluster: config.cluster,
+    genesisHash,
+    rpcUrl: config.rpcUrl,
+  });
+
+  if (network.isMainnet) {
+    assertMainnetConfirmation({
+      genesisHash,
+      iMeanMainnet: process.env.I_MEAN_MAINNET,
+    });
+  }
+
+  log(`Genesis hash:     ${genesisHash}`);
+  log(`Verified network: ${network.actualCluster}`);
+  return network;
+}
+
+async function ensureBalance(connection, config) {
+  const payer = new PublicKey(config.payer);
+  let balance = await connection.getBalance(payer, 'confirmed');
+  log(`Payer balance:    ${(balance / LAMPORTS_PER_SOL).toFixed(6)} SOL`);
+
+  if (balance >= MIN_BALANCE_LAMPORTS) {
     return;
   }
 
-  const hint =
-    cluster === 'devnet'
-      ? 'Re-run with --airdrop or fund the wallet.'
-      : 'Fund the wallet before running.';
-  throw new Error(
-    `Payer needs at least 0.02 SOL. Current balance: ${(balance / LAMPORTS_PER_SOL).toFixed(6)} SOL. ${hint}`,
-  );
+  if (!config.airdrop) {
+    throw new Error(
+      `payer ${config.payer} has ${(balance / LAMPORTS_PER_SOL).toFixed(6)} SOL; ` +
+        `at least ${(MIN_BALANCE_LAMPORTS / LAMPORTS_PER_SOL).toFixed(2)} SOL is required. ` +
+        'Fund the payer or rerun with --airdrop on devnet.',
+    );
+  }
+
+  if (!['devnet', 'testnet', 'local'].includes(config.cluster)) {
+    throw new Error('--airdrop is only available on devnet, testnet, or local');
+  }
+
+  log('Requesting a devnet airdrop...');
+  const signature = await connection.requestAirdrop(payer, LAMPORTS_PER_SOL);
+  await connection.confirmTransaction(signature, 'confirmed');
+  balance = await connection.getBalance(payer, 'confirmed');
+  log(`Payer balance:    ${(balance / LAMPORTS_PER_SOL).toFixed(6)} SOL`);
+  if (balance < MIN_BALANCE_LAMPORTS) {
+    throw new Error('airdrop did not provide enough SOL; fund the payer manually');
+  }
+}
+
+function printResult(result, config) {
+  const { state, path: statePath } = result;
+  log('');
+  log('Deployment complete');
+  log('===================');
+  log(`State file:       ${statePath}`);
+  log(`Mint:             ${state.mint}`);
+  log(`Token account:    ${state.tokenAccount}`);
+  log(`Metadata account: ${state.metadata}`);
+  log(`Metadata SHA-256: ${state.token.metadataSha256}`);
+  log(`Mint authority:   ${state.expectedAuthorities.mint ?? 'revoked'}`);
+  log(`Freeze authority: ${state.expectedAuthorities.freeze ?? 'revoked'}`);
+  log('');
+  log('Transaction signatures');
+  log('----------------------');
+  for (const [name, signature] of Object.entries(state.signatures)) {
+    log(`${name}: ${signature}`);
+  }
+
+  const explorer = explorerUrl(config.cluster, state.mint);
+  if (explorer) {
+    log('');
+    log(`Explorer: ${explorer}`);
+  }
+
+  log('');
+  log('Next steps:');
+  log(`  1. Verify independently: npm run verify -- ${JSON.stringify(statePath)}`);
+  log('  2. Keep the state file; do not rerun the deployment to "fix" it.');
+  log('  3. Publish the mint address only after verification.');
+  if (config.cluster === 'mainnet-beta') {
+    log('  4. Complete docs/MAINNET_CHECKLIST.md before announcing.');
+  }
 }
 
 async function main() {
   const config = loadConfig();
+
   if (config.help) {
     printHelp();
     return;
   }
-
-  const {
-    args,
-    cluster,
-    rpcUrl,
-    isMainnet,
-    keypairPath,
-    keypair,
-    payer,
-    recipient,
-    name,
-    symbol,
-    decimals,
-    supply,
-    metadataUri,
-    revokeMintAuthority,
-    revokeFreezeAuthority,
-    immutableMetadata,
-  } = config;
-
-  console.log('MtF Coin deployment plan');
-  console.log('=======================');
-  console.log(`Cluster:          ${cluster}${isMainnet ? ' (MAINNET)' : ''}`);
-  console.log(`RPC:              ${rpcUrl}`);
-  console.log(`Payer:            ${payer}`);
-  console.log(`Keypair:          ${fs.existsSync(keypairPath) ? keypairPath : 'random dry-run keypair'}`);
-  console.log(`Recipient:        ${recipient}`);
-  console.log(`Token:            ${name} (${symbol})`);
-  console.log(`Decimals:         ${decimals}`);
-  console.log(`Supply:           ${supply.toLocaleString('en-US')}`);
-  console.log(`Metadata URI:     ${metadataUri ?? '(not set)'}`);
-  console.log(`Mint authority:   ${revokeMintAuthority ? 'revoke' : `transfer to ${recipient}`}`);
-  console.log(`Freeze authority: ${revokeFreezeAuthority ? 'revoke' : `transfer to ${recipient}`}`);
-  console.log(`Metadata:         ${immutableMetadata ? 'immutable' : 'mutable (recipient controls updates)'}`);
-
-  if (args.dryRun || !args.confirm) {
-    console.log('\nDry run only. No transactions were sent.');
-    console.log('Re-run with --confirm to deploy.');
+  if (config.version) {
+    log(PACKAGE.version);
     return;
   }
 
-  if (isMainnet) {
-    console.log('\n*** MAINNET RUN: this spends real SOL. ***');
+  printPlan(config);
+  log('');
+
+  const localMetadata = loadCanonicalMetadata(config);
+  log(`Local metadata:   ${localMetadata.sha256}`);
+
+  if (!config.isRealRun) {
+    await resolveMetadata(config, { allowRemoteFailure: true });
+    log('');
+    log('Dry run complete. No transaction was sent.');
+    log('Use --confirm to deploy, and add I_MEAN_MAINNET=yes for mainnet.');
+    return;
   }
 
-  const connection = new Connection(rpcUrl, 'confirmed');
-  await ensureBalance(connection, keypair, { airdrop: args.airdrop, cluster });
+  const connection = new Connection(config.rpcUrl, 'confirmed');
+  await confirmNetwork(config, connection);
+  const metadata = await resolveMetadata(config);
+  await ensureBalance(connection, config);
 
-  const state = {
-    cluster,
-    rpcUrl,
-    createdAt: new Date().toISOString(),
-    payer,
-    recipient,
-    token: { name, symbol, decimals, supply, metadataUri },
-    mint: null,
-    tokenAccount: null,
-    metadata: null,
-    signatures: {},
-  };
-
-  section('1/5', 'Creating mint...');
-  const mintKeypair = Keypair.generate();
-  const mint = await createMint(
-    connection,
-    keypair,
-    keypair.publicKey,
-    keypair.publicKey,
-    decimals,
-    mintKeypair,
-  );
-  state.mint = mint.toBase58();
-  writeState(state);
-
-  section('2/5', 'Creating associated token account...');
-  const ata = await getOrCreateAssociatedTokenAccount(
-    connection,
-    keypair,
-    mint,
-    new PublicKey(recipient),
-  );
-  state.tokenAccount = ata.address.toBase58();
-  writeState(state);
-
-  section('3/5', 'Minting initial supply...');
-  const rawSupply = BigInt(supply) * 10n ** BigInt(decimals);
-  const mintSignature = await mintTo(connection, keypair, mint, ata.address, keypair, rawSupply);
-  state.signatures.mintTo = mintSignature;
-  writeState(state);
-  console.log(`Minted ${supply.toLocaleString('en-US')} ${symbol} to ${recipient}`);
-  console.log(`Signature: ${mintSignature}`);
-
-  section('4/5', 'Creating Metaplex metadata...');
-  const umi = createUmi(rpcUrl).use(mplTokenMetadata());
-  const umiKeypair = umi.eddsa.createKeypairFromSecretKey(keypair.secretKey);
-  umi.use(keypairIdentity(umiKeypair));
-
-  const metadataBuilder = createMetadataAccountV3(umi, {
-    mint: mint.toBase58(),
-    mintAuthority: umi.identity,
-    payer: umi.identity,
-    updateAuthority: recipient,
-    data: {
-      name,
-      symbol,
-      uri: metadataUri,
-      sellerFeeBasisPoints: 0,
-      creators: null,
-      collection: null,
-      uses: null,
-    },
-    isMutable: !immutableMetadata,
-    collectionDetails: null,
-  });
-  const metadataIx = metadataBuilder.items[0].instruction;
-  const metadataTx = new Transaction().add(
-    new TransactionInstruction({
-      programId: new PublicKey(metadataIx.programId.toString()),
-      keys: metadataIx.keys.map((key) => ({
-        pubkey: new PublicKey(key.pubkey.toString()),
-        isSigner: key.isSigner,
-        isWritable: key.isWritable,
-      })),
-      data: Buffer.from(metadataIx.data),
-    }),
-  );
-  metadataTx.feePayer = keypair.publicKey;
-  const { blockhash: metadataBlockhash } = await connection.getLatestBlockhash('confirmed');
-  metadataTx.recentBlockhash = metadataBlockhash;
-  metadataTx.sign(keypair);
-  const metadataSignature = await connection.sendRawTransaction(metadataTx.serialize(), {
-    skipPreflight: false,
-  });
-  await connection.confirmTransaction(metadataSignature, 'confirmed');
-  state.metadata = findMetadataPda(umi, { mint: mint.toBase58() })[0];
-  state.signatures.metadata = metadataSignature;
-  writeState(state);
-  console.log(`Metadata: ${state.metadata}`);
-  console.log(`Signature: ${state.signatures.metadata}`);
-
-  section('5/5', 'Finalizing authorities...');
-  if (revokeMintAuthority) {
-    state.signatures.revokeMintAuthority = await setAuthority(
-      connection,
-      keypair,
-      mint,
-      keypair,
-      AuthorityType.MintTokens,
-      null,
-    );
+  const store = createStateStore({ stateDir: config.stateDir });
+  let loadedState;
+  let deploymentId;
+  if (config.resumePath) {
+    loadedState = store.load(config.resumePath);
+    log(`Resuming:         ${config.resumePath}`);
   } else {
-    state.signatures.transferMintAuthority = await setAuthority(
-      connection,
-      keypair,
-      mint,
-      keypair,
-      AuthorityType.MintTokens,
-      new PublicKey(recipient),
-    );
+    deploymentId = createDeploymentId({ cluster: config.cluster });
+    log(`Deployment ID:    ${deploymentId}`);
   }
 
-  if (revokeFreezeAuthority) {
-    state.signatures.revokeFreezeAuthority = await setAuthority(
-      connection,
-      keypair,
-      mint,
-      keypair,
-      AuthorityType.FreezeAccount,
-      null,
-    );
-  } else {
-    state.signatures.transferFreezeAuthority = await setAuthority(
-      connection,
-      keypair,
-      mint,
-      keypair,
-      AuthorityType.FreezeAccount,
-      new PublicKey(recipient),
-    );
+  const chain = createWeb3Chain({ connection, config });
+
+  let result;
+  try {
+    result = await deployToken({
+      config,
+      chain,
+      store,
+      metadataSha256: metadata.sha256,
+      state: loadedState,
+      statePath: config.resumePath,
+      deploymentId,
+      logger: { info: (message) => log(message) },
+    });
+  } catch (error) {
+    // The engine has already persisted a failed state and the failing step.
+    log('');
+    log(`Deployment failed: ${error.message}`);
+    log('No second deployment was started. Inspect the state file and resume');
+    log('with --resume <state-file> when the cause is fixed.');
+    throw error;
   }
-  writeState(state);
 
-  const mintInfo = await getMint(connection, mint);
-  const accountInfo = await getAccount(connection, ata.address);
-
-  console.log('\nDone.');
-  console.log(`Mint:             ${state.mint}`);
-  console.log(`Token account:    ${state.tokenAccount}`);
-  console.log(`Supply (raw):     ${accountInfo.amount}`);
-  console.log(`Mint authority:   ${mintInfo.mintAuthority?.toBase58() ?? 'none'}`);
-  console.log(`Freeze authority: ${mintInfo.freezeAuthority?.toBase58() ?? 'none'}`);
-  console.log(`Handoff file:     ${DEPLOYMENT_FILE}`);
-  console.log('\nOut of scope: no liquidity, no market, no website, no fiat on-ramp, no promotion.');
+  printResult(result, config);
 }
 
-main().catch((error) => {
-  console.error(`\nERROR: ${error instanceof Error ? error.message : String(error)}`);
+try {
+  await main();
+} catch (error) {
+  console.error(`ERROR: ${error instanceof Error ? error.message : String(error)}`);
+  if (process.env.DEBUG) {
+    console.error(error instanceof Error ? error.stack : error);
+  }
   process.exitCode = 1;
-});
+}
