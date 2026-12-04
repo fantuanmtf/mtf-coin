@@ -480,6 +480,25 @@ npm run smoke:bankrun
 
 如果只运行 `npm test` 而没有 `.so`，bankrun 测试会显示 skipped，不会假装通过。
 
+### 安全红队测试
+
+```bash
+npm run test:security
+torsocks npm run redteam:devnet -- --confirm
+```
+
+`test:security` 在 bankrun 里验证撤销 mint/freeze 权限、未授权转账/关闭账户、metadata 更新、immutable metadata 和 delegate 额度。
+
+`redteam:devnet` 会**新发一个一次性 `MTF Red Team` / `MTFRT` 测试币**，撤销 mint/freeze 权限，然后发送 7 笔预期失败的攻击交易，并断言链上状态完全没变。它不会碰正式 mint `GK1...`，也不会使用 A2FL 的 1B 供应。需要 payer 至少有 0.03 SOL；报告写到 `logs/`（已 gitignore）。
+
+如果本机访问公共 DevNet RPC 有问题，用 `torsocks` 包一层；也可以复用已有的红队状态：
+
+```bash
+npm run redteam:devnet -- --state deployments/redteam-devnet-....json --confirm
+```
+
+完整测试矩阵、钱包前端攻击面和主网注意事项见 [docs/SECURITY_TESTING.md](docs/SECURITY_TESTING.md)。
+
 ### 本地验证链（真实交易）
 
 ```bash

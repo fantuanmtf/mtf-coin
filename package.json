@@ -39,6 +39,8 @@
     "fetch:mpl": "node scripts/fetch-mpl-program.js",
     "smoke:local": "bash scripts/smoke-local.sh",
     "smoke:bankrun": "node scripts/smoke-bankrun.js",
+    "test:security": "node --test test/integration/security-authorities.test.js",
+    "redteam:devnet": "node scripts/redteam-devnet.js",
     "verify": "node scripts/verify-deployment.js",
     "verify:local": "node scripts/verify-deployment.js",
     "check": "node scripts/check-syntax.js",
