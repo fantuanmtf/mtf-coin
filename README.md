@@ -62,7 +62,7 @@ MtF Coin 是一个面向跨性别社区、用于 meme 打赏和可见性的 Sola
 | `REVOKE_MINT_AUTHORITY` | `true` | 部署后不再增发，供应量固定。 |
 | `REVOKE_FREEZE_AUTHORITY` | `true` | 任何人不能冻结持有者的 token account。 |
 | `IMMUTABLE_METADATA` | `false` | 默认允许修正元数据；确认无误后可设 `true`。 |
-| metadata update authority | recipient | 交付后由 recipient 管理。 |
+| metadata update authority | recipient（默认；`UPDATE_AUTHORITY` 可覆盖） | 交付后由该地址管理。 |
 | 部署状态文件 | `0600` | 只含公开地址和签名，仍按最小权限保存。 |
 | 状态目录 | `0700` | 防止同机其他用户读取部署记录。 |
 | 自定义 RPC URL | 不写入状态 | 防止 Helius/QuickNode 等 API key 泄漏。 |
@@ -89,7 +89,7 @@ cp .env.example .env
 ```dotenv
 CLUSTER=devnet
 KEYPAIR_PATH=~/.config/solana/id.json
-RECIPIENT_WALLET=<接收初始供应量和 metadata update authority 的地址>
+RECIPIENT_WALLET=<接收初始供应量、默认也是 metadata update authority 的地址>
 ```
 
 > `RECIPIENT_WALLET` 在真实部署时是必填的。dry-run 可以省略，此时 recipient 默认等于 payer，但会产生 warning。
@@ -221,7 +221,7 @@ npm run metadata:preflight  # 需要公网 metadata 已更新
 | `CLUSTER` | `devnet` | `mainnet-beta` / `devnet` / `testnet` / `local` |
 | `RPC_URL` | 集群公共 RPC | 自定义 RPC；含 API key 时不会写入状态文件 |
 | `KEYPAIR_PATH` | `~/.config/solana/id.json` | 付款和初始 mint authority |
-| `RECIPIENT_WALLET` | 无（真实部署必填） | 初始供应量接收者、metadata update authority |
+| `RECIPIENT_WALLET` | 无（真实部署必填） | 初始供应量接收者；metadata update authority 默认也是它 |
 | `UPDATE_AUTHORITY` | `RECIPIENT_WALLET` | 可单独指定 metadata 更新权限 |
 | `STATE_DIR` | `deployments` | 部署状态目录 |
 | `RESUME_STATE` | 无 | 失败后要恢复的状态文件 |
@@ -248,7 +248,7 @@ node src/create-token.js [flags]
   --testnet              使用 testnet 集群
   --mainnet              使用 mainnet-beta 集群
   --local                使用本地 loopback RPC
-  --recipient <pubkey>   覆盖 RECIPIENT_WALLET
+  --recipient <pubkey>   覆盖 RECIPIENT_WALLET；update authority 默认跟随它
   --keypair <path>       覆盖 KEYPAIR_PATH
   --state-dir <dir>      覆盖 STATE_DIR
   --resume <path>        从失败状态恢复

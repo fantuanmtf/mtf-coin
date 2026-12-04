@@ -326,6 +326,18 @@ export function loadConfig({
     );
   }
 
+  if (updateAuthority.toBase58() !== recipient.toBase58()) {
+    warnings.push(
+      'metadata update authority differs from recipient; verify you control the update authority key before launch',
+    );
+  }
+
+  if (isMainnet && !immutableMetadata) {
+    warnings.push(
+      'metadata will remain mutable on mainnet; the update authority can change the token URI after launch',
+    );
+  }
+
   if (recipient.toBase58() === payer) {
     warnings.push(
       'recipient is the same as the payer; verify that this is intentional before launch',
@@ -387,7 +399,7 @@ Flags:
   --mainnet            Use Solana mainnet-beta
   --testnet            Use Solana testnet
   --local              Use http://127.0.0.1:8899
-  --recipient <pubkey> Recipient and metadata update authority
+  --recipient <pubkey> Recipient; update authority defaults to this
   --keypair <path>     Payer keypair JSON (mode 600)
   --state-dir <path>   Deployment state directory (default: deployments/)
   --resume <path>      Resume a saved deployment state

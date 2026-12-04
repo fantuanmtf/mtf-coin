@@ -73,6 +73,16 @@ function explorerUrl(cluster, mint) {
   return `https://explorer.solana.com/address/${mint}${suffix}`;
 }
 
+function deployHint(cluster) {
+  if (cluster === 'devnet') {
+    return 'Deploy with: npm run create:devnet';
+  }
+  if (cluster === 'mainnet-beta') {
+    return 'Deploy with: npm run create:mainnet';
+  }
+  return `Deploy with: node src/create-token.js --${cluster} --confirm`;
+}
+
 function printPlan(config) {
   log('MtF Coin deployment plan');
   log('========================');
@@ -278,7 +288,10 @@ async function main() {
     await resolveMetadata(config, { allowRemoteFailure: true });
     log('');
     log('Dry run complete. No transaction was sent.');
-    log('Use --confirm to deploy, and add I_MEAN_MAINNET=yes for mainnet.');
+    log(deployHint(config.cluster));
+    if (config.cluster === 'mainnet-beta') {
+      log('Mainnet also requires I_MEAN_MAINNET=yes in the environment.');
+    }
     return;
   }
 
