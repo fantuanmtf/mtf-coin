@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+
+# Local toolchain, ledger, downloaded programs
+.local/
+test-ledger/
+*.so
+
+# Runtime output and secrets
+.env
+.env.*
+!.env.example
+keypair.json
+*.keypair.json
+deployment.json
+deployments/
+
+# Generated artifacts
+logs/
+dist/
+coverage/
+*.log
+*.tgz
+
+# Local AI planning state
+.planning/
+
+# OS noise
+.DS_Store

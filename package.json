@@ -1,0 +1,33 @@
+{
+  "name": "mtf-coin",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Minimal Solana SPL token deployment tool for a community meme token.",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "keygen": "node src/keygen.js",
+    "dry-run": "node src/create-token.js --dry-run",
+    "create:devnet": "node src/create-token.js --devnet --confirm",
+    "create:mainnet": "node src/create-token.js --mainnet --confirm",
+    "get:solana": "bash scripts/get-solana-release.sh",
+    "fetch:mpl": "node scripts/fetch-mpl-program.js",
+    "smoke:local": "bash scripts/smoke-local.sh",
+    "smoke:bankrun": "node scripts/smoke-bankrun.js",
+    "verify:local": "node scripts/verify-local.js",
+    "check": "node --check src/config.js && node --check src/create-token.js && node --check src/keygen.js && node --check scripts/verify-local.js && node --check scripts/fetch-mpl-program.js && node --check scripts/smoke-bankrun.js"
+  },
+  "dependencies": {
+    "@metaplex-foundation/mpl-token-metadata": "^4.0.0",
+    "@metaplex-foundation/umi": "^1.6.0",
+    "@metaplex-foundation/umi-bundle-defaults": "^1.6.0",
+    "@solana/spl-token": "^0.4.15",
+    "@solana/web3.js": "^1.99.0",
+    "dotenv": "^18.0.10"
+  },
+  "devDependencies": {
+    "solana-bankrun": "^0.4.0"
+  }
+}
