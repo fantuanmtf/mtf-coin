@@ -17,6 +17,27 @@ updates:
         dependency-type: development
     labels:
       - dependencies
+    ignore:
+      # The v1 Solana JavaScript stack is intentional. These majors need a
+      # coordinated migration and must not arrive as an unattended PR.
+      - dependency-name: "@solana/web3.js"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "@solana/spl-token"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "solana-bankrun"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "@metaplex-foundation/mpl-token-metadata"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "@metaplex-foundation/umi"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "@metaplex-foundation/umi-bundle-defaults"
+        update-types:
+          - "version-update:semver-major"
 
   - package-ecosystem: github-actions
     directory: /
