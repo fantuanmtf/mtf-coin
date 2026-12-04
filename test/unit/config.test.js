@@ -226,6 +226,37 @@ test('loadConfig honours UPDATE_AUTHORITY and authority env overrides', (t) => {
   assert.equal(config.immutableMetadata, true);
 });
 
+test('loadConfig warns when the metadata update authority differs from recipient', (t) => {
+  const setup = realRun(t);
+  const updateAuthority = Keypair.generate().publicKey.toBase58();
+  const config = loadConfig({
+    argv: ['node', 'x', '--confirm', '--devnet'],
+    env: { ...setup.env, UPDATE_AUTHORITY: updateAuthority },
+    tokenConfig: VALID_TOKEN,
+    cwd: setup.dir,
+  });
+
+  assert.equal(config.updateAuthority, updateAuthority);
+  assert.ok(
+    config.warnings.some((warning) => /update authority differs from recipient/i.test(warning)),
+  );
+});
+
+test('loadConfig warns about mutable metadata on mainnet', (t) => {
+  const setup = realRun(t);
+  const config = loadConfig({
+    argv: ['node', 'x', '--mainnet', '--dry-run'],
+    env: setup.env,
+    tokenConfig: VALID_TOKEN,
+    cwd: setup.dir,
+  });
+
+  assert.equal(config.isMainnet, true);
+  assert.ok(
+    config.warnings.some((warning) => /mutable on mainnet/i.test(warning)),
+  );
+});
+
 test('loadConfig rejects an unsupported cluster and a missing resume file', (t) => {
   const setup = realRun(t);
 
