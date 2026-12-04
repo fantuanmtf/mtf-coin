@@ -32,8 +32,19 @@ test('token config, metadata and logo are one consistent launch identity', () =>
   assert.equal(config.symbol, 'MTF');
   assert.equal(config.decimals, 6);
   assert.equal(config.supply, '1000000000');
-  assert.match(config.metadataUri, /^https:\/\/raw\.githubusercontent\.com\/fantuanmtf\/mtf-coin\/main\/metadata\/token\.json$/);
-  assert.match(config.token.image, /^https:\/\/raw\.githubusercontent\.com\/fantuanmtf\/mtf-coin\/main\/assets\/logo-512\.png$/);
+  assert.equal(
+    config.metadataUri,
+    'https://fantuanmtf.github.io/mtf-coin/metadata/token.json',
+  );
+  assert.equal(
+    config.token.image,
+    'https://fantuanmtf.github.io/mtf-coin/assets/logo-512.png',
+  );
+  assert.equal(
+    fs.existsSync(path.join(ROOT, '.nojekyll')),
+    true,
+    '.nojekyll is required so GitHub Pages serves the metadata files as-is',
+  );
 
   const metadataPath = path.join(ROOT, 'metadata', 'token.json');
   assert.equal(fs.existsSync(metadataPath), true, 'metadata/token.json is missing');

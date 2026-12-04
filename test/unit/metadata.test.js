@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  assertHttpsUrl,
   buildMetadataDocument,
   canonicalJson,
   computeRawSupply,
@@ -90,6 +91,13 @@ test('normalizeTokenConfig requires HTTPS metadata and image URLs', () => {
   assert.throws(
     () => normalizeTokenConfig({ ...VALID, externalUrl: 'http://example.com' }),
     /HTTPS/i,
+  );
+});
+
+test('assertHttpsUrl rejects embedded credentials', () => {
+  assert.throws(
+    () => assertHttpsUrl('https://user:secret@example.com/token.json', 'metadataUri'),
+    /credentials/i,
   );
 });
 

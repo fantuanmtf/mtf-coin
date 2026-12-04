@@ -46,6 +46,9 @@ export function assertHttpsUrl(value, field) {
   if (url.protocol !== 'https:') {
     throw new Error(`${field} must use HTTPS`);
   }
+  if (url.username || url.password) {
+    throw new Error(`${field} must not contain credentials`);
+  }
   return value;
 }
 

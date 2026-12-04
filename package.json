@@ -30,6 +30,7 @@
     "test:integration": "node --test test/integration",
     "metadata:build": "node scripts/build-metadata.js",
     "metadata:check": "node scripts/build-metadata.js --check",
+    "metadata:preflight": "node scripts/preflight-metadata.js",
     "keygen": "node src/keygen.js",
     "dry-run": "node src/create-token.js --dry-run",
     "create:devnet": "node src/create-token.js --devnet --confirm",
