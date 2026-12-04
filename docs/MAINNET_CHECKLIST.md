@@ -1,0 +1,119 @@
+# Mainnet Launch Checklist
+
+This is a safety gate, not a marketing checklist. If any item is unchecked, do not run `npm run create:mainnet`.
+
+## 1. Token identity
+
+- [ ] `token.config.json` has the final name, symbol, decimals, supply, description, image, and metadata URI.
+- [ ] `name` is at most 32 UTF-8 bytes; `symbol` is at most 10 UTF-8 bytes.
+- [ ] `supply` × `10^decimals` fits in `u64`.
+- [ ] `npm run metadata:build` has been run after the last identity change.
+- [ ] `npm run metadata:check` passes.
+- [ ] `metadata/token.json` is committed.
+- [ ] `assets/logo-512.png` is the final 512×512 image, not a placeholder.
+- [ ] You have the right to use every image and text asset in the metadata.
+
+## 2. Metadata hosting
+
+- [ ] `metadataUri` is HTTPS and opens in a logged-out browser.
+- [ ] `image` is HTTPS and opens in a logged-out browser.
+- [ ] The remote JSON has the same `name`, `symbol`, `image`, and `properties.files` as `metadata/token.json`.
+- [ ] You understand that a GitHub `main` raw URL can change even if on-chain metadata is immutable.
+- [ ] For a permanent launch, the URI is Arweave/IPFS or a commit-pinned URL.
+- [ ] You have recorded the metadata SHA-256 printed by `npm run metadata:build`.
+
+Quick checks:
+
+```bash
+curl -fsSL "$METADATA_URI" | sha256sum
+curl -fsSI "$IMAGE_URL" | head
+```
+
+The CLI performs its own preflight, but do not rely on it alone.
+
+## 3. Network and RPC
+
+- [ ] `CLUSTER=mainnet-beta` in `.env`.
+- [ ] `RPC_URL` is a trusted mainnet endpoint you control or pay for.
+- [ ] The RPC provider is not a devnet/testnet proxy.
+- [ ] You accept that the RPC provider can see your requests and may log them.
+- [ ] For high-value launches, you have a second RPC provider available for independent verification.
+- [ ] `I_MEAN_MAINNET=yes` is set **only for this run**.
+
+The CLI reads the genesis hash and refuses anything that is not mainnet when `CLUSTER=mainnet-beta`.
+
+## 4. Keys and recipient
+
+- [ ] `KEYPAIR_PATH` points to a dedicated deployment keypair, not your main wallet.
+- [ ] `chmod 600 "$KEYPAIR_PATH"` has been applied.
+- [ ] The keypair is not in the repository, a screenshot, a chat, or a cloud-synced folder.
+- [ ] `RECIPIENT_WALLET` is correct and controlled by you.
+- [ ] `UPDATE_AUTHORITY` is correct (defaults to recipient).
+- [ ] You have verified the recipient address character-by-character or by scanning a QR code from the wallet itself.
+- [ ] You have decided whether to revoke mint authority (`REVOKE_MINT_AUTHORITY=true` is the safe default).
+- [ ] You have decided whether to revoke freeze authority (`REVOKE_FREEZE_AUTHORITY=true` is the safe default).
+- [ ] You have decided `IMMUTABLE_METADATA`; if `true`, you accept that the on-chain URI cannot be changed later.
+
+## 5. Funds and simulation
+
+- [ ] Payer has at least 0.05 SOL for fees and rent (0.03 SOL is the hard minimum; leave headroom).
+- [ ] You have run `npm run dry-run` on the final config.
+- [ ] You have run a full devnet deployment with the same code and metadata shape.
+- [ ] You have run `npm run verify -- <devnet-state>` and it passed.
+- [ ] You have run `npm test`, `npm run check`, and `npm run metadata:check`.
+- [ ] You have reviewed the diff since the last known-good commit.
+
+## 6. Execute
+
+```bash
+npm run dry-run
+npm run create:mainnet
+```
+
+Do not run a second `create:mainnet` if the first run fails. Read the state file:
+
+```bash
+cat deployments/mainnet-beta-*.json
+```
+
+Then resume:
+
+```bash
+node src/create-token.js --resume deployments/mainnet-beta-....json --confirm
+```
+
+## 7. Verify immediately
+
+```bash
+npm run verify -- deployments/mainnet-beta-....json
+```
+
+- [ ] `status` is `complete`.
+- [ ] Mint decimals/supply match `token.config.json`.
+- [ ] Mint authority is `null` (or the intended recipient if not revoked).
+- [ ] Freeze authority is `null` (or the intended recipient if not revoked).
+- [ ] Token account owner is the recipient.
+- [ ] Token account amount equals the full supply.
+- [ ] Metadata PDA exists and owner is the Metaplex program.
+- [ ] Metadata name/symbol/URI match.
+- [ ] Every recorded transaction is found and has no error.
+
+For a second opinion, run verification again with a different `RPC_URL`.
+
+## 8. Publish and archive
+
+- [ ] Save the state file, verification JSON, metadata SHA-256, and transaction signatures in a private archive.
+- [ ] Publish the mint address and metadata URI through an official channel.
+- [ ] Do not publish API keys, keypairs, or private deployment logs.
+- [ ] Tag the release commit used for the deployment.
+- [ ] Record the exact commit, metadata hash, mint address, and recipient.
+- [ ] If anything looks wrong, stop and do not “fix” it by creating a second mint without a written incident plan.
+
+## 9. After launch
+
+- [ ] Confirm the token appears correctly in at least two wallets/explorers.
+- [ ] Confirm the logo loads from a logged-out browser.
+- [ ] Confirm the mint authority is revoked (if intended).
+- [ ] Monitor the mint account for unexpected authority changes.
+- [ ] Keep the deployment keypair only as long as needed; rotate or retire it.
+- [ ] Document how holders can verify the mint address independently.

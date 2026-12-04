@@ -1,302 +1,627 @@
-# MtF Coin
+# 🍥 MtF Coin (MTF)
 
-一个最小的 Solana SPL Token 部署工具，用来创建 **MtF Coin (MTF)**：标准 SPL mint + Metaplex 元数据 + 初始供应量。
+[![CI](https://github.com/fantuanmtf/mtf-coin/actions/workflows/ci.yml/badge.svg)](https://github.com/fantuanmtf/mtf-coin/actions/workflows/ci.yml)
 
-这不是稳定币，也没有储备、锚定、流动性、做市、募资、法币通道或宣传页面。它只是一个 meme token 的技术交付物，代币本身没有内在价值。
+MtF Coin 是一个面向跨性别社区、用于 meme 打赏和可见性的 Solana SPL Token。这个仓库是它的**安全优先部署工具包**：把 token 身份、元数据、部署状态、网络校验和独立验证做成可测试、可恢复、可审计的流程。
 
-## 这个仓库做什么
+<p align="center">
+  <img src="assets/logo-512.png" alt="MtF Coin logo" width="220">
+</p>
 
-`src/create-token.js` 会按顺序完成：
+> **这不是投资产品。** MTF 是 meme token，没有内在价值、没有资产背书、没有收益承诺，也不是证券。仓库不包含募资、流动性、做市、法币出入金或价格维护逻辑。
+>
+> Logo 是原创的鱼板（narutomaki）内旋图案，使用跨性别旗配色。它参考了补佳乐（Progynova）包装上的粉色内旋视觉语言，但**不是** Bayer/Progynova 的商标、包装或官方素材，也不含任何医疗声明或隶属关系。🍥 是本项目的品牌简写。
 
-1. 创建一个新的 SPL Token mint（默认 6 位小数）。
-2. 为接收钱包创建 Associated Token Account (ATA)。
-3. 把初始供应量 mint 到接收钱包。
-4. 通过 Metaplex Token Metadata 写入名称、符号和 metadata URI。
-5. 把 mint authority / freeze authority 转给接收钱包，或按配置撤销。
-6. 把公开地址和交易签名写入 `deployment.json`，方便交付和核对。
+---
 
-默认参数：
+## 目录
 
-| 项目 | 默认值 |
-|---|---|
-| 名称 | `MtF Coin` |
-| 符号 | `MTF` |
-| 小数位 | `6` |
-| 总供应量 | `1,000,000,000` |
-| 网络 | `devnet` |
-| mint authority | 转给接收钱包 |
-| freeze authority | 撤销 |
-| metadata | 可更新，更新权归接收钱包 |
+- [它做什么](#它做什么)
+- [安全默认值](#安全默认值)
+- [快速开始](#快速开始)
+- [配置](#配置)
+- [Token 身份与元数据](#token-身份与元数据)
+- [部署流程](#部署流程)
+- [部署状态与恢复](#部署状态与恢复)
+- [独立验证](#独立验证)
+- [本地测试](#本地测试)
+- [主网前检查](#主网前检查)
+- [安全模型](#安全模型)
+- [目录结构](#目录结构)
+- [常见问题](#常见问题)
+- [License 与免责声明](#license-与免责声明)
 
-## 不包含什么
+---
 
-- 不创建流动性池，不做市，不定价。
-- 不处理法币入金、出金、KYC、托管。
-- 不做募资、空投、宣传、社区运营。
-- 不提供隐私功能；标准 SPL Token 的转账在链上是公开的。
-- 不保证任何钱包、DEX 或行情网站会自动展示这个 token。
+## 它做什么
 
-这些都不在本次代码交付范围内。
+一次部署会按顺序完成：
 
-## 前置条件
+1. 创建 SPL Token mint（默认 6 位小数）。
+2. 为 recipient 创建关联 token account（ATA）。
+3. 铸造全部初始供应量到该 ATA。
+4. 创建 Metaplex Token Metadata（名称、符号、图片、描述、URI）。
+5. 按配置撤销或转移 mint authority / freeze authority。
+6. 从链上重新读取 mint、ATA、metadata，逐项对照预期值。
 
-- Node.js >= 20（当前环境是 v22）。
-- 一个**专用的** Solana 钱包 keypair JSON 文件。不要用你的主钱包。
-- 钱包里至少有约 `0.02 SOL`（devnet 可以用水龙头）。
-- 接收方的 Solana 钱包地址（base58）。
-- 一个公开可访问的 metadata JSON URL（见下文）。
+关键点：
 
-## 安装
+- **Token 身份只有一个来源**：`token.config.json`。名称、符号、小数位、供应量、描述、图片和 metadata URI 都在这里。
+- **每次部署都有独立状态文件**：`deployments/<cluster>-<timestamp>-<random>.json`，创建后不会覆盖。
+- **部署前校验网络**：读取 RPC 的 genesis hash，确认它真的是 devnet / testnet / mainnet / local。
+- **metadata 预检**：真实部署前会抓取公开 HTTPS metadata JSON，检查 name/symbol/image 是否与本地一致。
+- **失败可恢复**：每一步写入状态；用 `--resume` 继续，不会重新创建一个 mint。
+- **独立验证**：`npm run verify -- <state-file>` 不需要私钥，只读链上数据并核对所有记录的交易。
+
+## 安全默认值
+
+| 项目 | 默认值 | 原因 |
+|---|---|---|
+| `token.config.json` → `decimals` | `6` | Solana 常见精度，适合打赏。 |
+| `token.config.json` → `supply` | `1000000000` | 固定 10 亿枚，是唯一供应量来源。 |
+| `REVOKE_MINT_AUTHORITY` | `true` | 部署后不再增发，供应量固定。 |
+| `REVOKE_FREEZE_AUTHORITY` | `true` | 任何人不能冻结持有者的 token account。 |
+| `IMMUTABLE_METADATA` | `false` | 默认允许修正元数据；确认无误后可设 `true`。 |
+| metadata update authority | recipient | 交付后由 recipient 管理。 |
+| 部署状态文件 | `0600` | 只含公开地址和签名，仍按最小权限保存。 |
+| 状态目录 | `0700` | 防止同机其他用户读取部署记录。 |
+| 自定义 RPC URL | 不写入状态 | 防止 Helius/QuickNode 等 API key 泄漏。 |
+
+如果你希望保留增发能力，可以显式设置 `REVOKE_MINT_AUTHORITY=false`。这会让 recipient 继续持有 mint authority；对社区 token 来说，这通常是一个需要公开解释的信任成本。
+
+## 快速开始
+
+### 环境
+
+- Node.js **20+**（推荐 22，见 `.nvmrc`）
+- npm 10+
+- 一个 Solana 钱包 keypair（用于付 gas 和初始 mint authority）
 
 ```bash
-cd /home/haiyan/git/mtf-coin
-npm install
+git clone git@github.com:fantuanmtf/mtf-coin.git
+cd mtf-coin
+npm ci
 cp .env.example .env
 ```
 
-## 生成一个专用钱包
+编辑 `.env`，至少设置：
 
-如果还没有 keypair，可以生成一个：
+```dotenv
+CLUSTER=devnet
+KEYPAIR_PATH=~/.config/solana/id.json
+RECIPIENT_WALLET=<接收初始供应量和 metadata update authority 的地址>
+```
+
+> `RECIPIENT_WALLET` 在真实部署时是必填的。dry-run 可以省略，此时 recipient 默认等于 payer，但会产生 warning。
+
+如果没有 keypair：
 
 ```bash
 npm run keygen -- ./keypair.json
+chmod 600 ./keypair.json
 ```
 
-它会打印公钥，并把私钥写入 `./keypair.json`（权限 600）。把公钥发给朋友或从交易所提少量 SOL 进去。**不要把这个文件提交到 git，也不要发给人。**
+然后把 `KEYPAIR_PATH=./keypair.json` 写进 `.env`。**不要把 keypair 提交到 git，也不要在聊天/截图里发送。**
 
-如果你已经有 Solana CLI keypair，把 `.env` 里的 `KEYPAIR_PATH` 指向它即可，例如：
-
-```env
-KEYPAIR_PATH=/home/haiyan/.config/solana/id.json
-```
-
-## 配置 `.env`
-
-```bash
-cp .env.example .env
-```
-
-关键变量：
-
-| 变量 | 说明 |
-|---|---|
-| `CLUSTER` | `devnet` 或 `mainnet-beta` |
-| `RPC_URL` | 可选，自定义 RPC；公共 RPC 可能限流 |
-| `KEYPAIR_PATH` | 付款钱包的 keypair JSON 路径 |
-| `RECIPIENT_WALLET` | 接收初始供应量的钱包地址；真实运行必填 |
-| `TOKEN_NAME` | 代币名称，最多 32 字符 |
-| `TOKEN_SYMBOL` | 代币符号，最多 10 字符 |
-| `TOKEN_DECIMALS` | 0-9，默认 6 |
-| `TOKEN_SUPPLY` | 初始供应量，默认 1000000000 |
-| `METADATA_URI` | 上传后的 metadata JSON 公网 URL，最多 200 字符 |
-| `REVOKE_MINT_AUTHORITY` | `true` 撤销增发权；`false` 转给接收方 |
-| `REVOKE_FREEZE_AUTHORITY` | `true` 撤销冻结权；`false` 转给接收方 |
-| `IMMUTABLE_METADATA` | `true` 后 metadata 永久不可更新 |
-| `I_MEAN_MAINNET` | 主网安全开关，只有确认时才设为 `yes` |
-
-## 准备 logo 和 metadata
-
-Metaplex 的链上 metadata 只存一个 URI，真正的名称、图标、描述放在这个 URI 指向的 JSON 里。
-
-1. 替换 `assets/logo.svg` 为最终 logo（或直接用现在的占位图）。
-2. 把 logo 上传到一个公开 HTTPS 地址（Arweave、IPFS、GitHub raw、你自己的域名都可以）。
-3. 编辑 `metadata/token.json`：
-   - `name`、`symbol` 要和 `.env` 里的 `TOKEN_NAME`、`TOKEN_SYMBOL` 一致。
-   - `image` 和 `properties.files[0].uri` 改成 logo 的公网 URL。
-   - `description` 写清楚这是 meme token、没有内在价值。
-4. 把 `metadata/token.json` 上传到公开 HTTPS 地址。
-5. 把 `.env` 里的 `METADATA_URI` 设为这个 JSON 的 URL。
-
-> 本地文件路径、`file://`、内网地址都不行；钱包和浏览器需要能从公网读取。
-
-## 试运行（不发交易）
+### 先做一次 dry-run
 
 ```bash
 npm run dry-run
 ```
 
-它会加载配置、打印付款地址、接收地址、代币参数和权限计划，但不会发送任何交易。没有 keypair 时会生成一个随机临时地址用于展示，不会写文件。
+dry-run 会：
 
-## 本地私链冒烟测试（不花真钱）
+- 读取 `token.config.json` 和 `metadata/token.json`；
+- 校验两者一致；
+- 打印集群、RPC、payer、recipient、供应量、权限计划；
+- 如果 metadata 公网 URL 还不可访问，会给出 warning（本地文件仍然会校验）；
+- **不发送任何交易**。
 
-如果 devnet 水龙头不可用，或你想先看完整交易，可以在一台本地 `solana-test-validator` 上跑一遍。它会真实创建 mint、ATA、mint 供应量、Metaplex metadata，并真实发送交易，只是链是本地临时的。
+### 构建/检查元数据
 
 ```bash
-npm run get:solana     # 下载预编译 solana-test-validator 到 .local/
-npm run fetch:mpl      # 从主网 RPC 取 Metaplex Token Metadata 程序，存到 .local/
-npm run smoke:local    # 启动本地链 + 发币 + 验证，日志写到 logs/
+npm run metadata:check
+```
+
+如果失败：
+
+```bash
+npm run metadata:build
+```
+
+然后提交 `metadata/token.json` 的变化。
+
+### 部署到 devnet
+
+```bash
+npm run create:devnet
+```
+
+成功后输出会包含：
+
+- 状态文件路径；
+- mint 地址；
+- token account；
+- metadata account；
+- metadata SHA-256；
+- 每笔交易签名；
+- Solana Explorer 链接；
+- 下一步验证命令。
+
+验证：
+
+```bash
+npm run verify -- deployments/devnet-20261204-120000-abc123.json
+```
+
+### 部署到主网
+
+**不要直接运行。** 先完成 [docs/MAINNET_CHECKLIST.md](docs/MAINNET_CHECKLIST.md)。
+
+```bash
+# .env 中：
+# CLUSTER=mainnet-beta
+# I_MEAN_MAINNET=yes
+# RPC_URL=<你信任的主网 RPC>
+# RECIPIENT_WALLET=<已核对地址>
+
+npm run create:mainnet
+```
+
+主网有多层防护：`CLUSTER=mainnet-beta`、RPC genesis hash 必须等于主网 genesis、`I_MEAN_MAINNET=yes`。三者缺一不可。自定义 RPC 即使 URL 里没有 “mainnet” 字样，也会被 genesis hash 识别。
+
+## 配置
+
+### `token.config.json`：唯一的 token 身份
+
+```json
+{
+  "name": "MtF Coin",
+  "symbol": "MTF",
+  "decimals": 6,
+  "supply": "1000000000",
+  "description": "MtF Coin is a trans community meme token on Solana, made for tipping and visibility. No intrinsic value, no backing, no promises, and not a security. Fixed supply; mint and freeze authorities are revoked by default.",
+  "image": "https://raw.githubusercontent.com/fantuanmtf/mtf-coin/main/assets/logo-512.png",
+  "externalUrl": "https://github.com/fantuanmtf/mtf-coin",
+  "metadataUri": "https://raw.githubusercontent.com/fantuanmtf/mtf-coin/main/metadata/token.json"
+}
+```
+
+校验规则：
+
+- `name` 最多 32 个 UTF-8 字节；
+- `symbol` 最多 10 个 UTF-8 字节；
+- `decimals` 0–9；
+- `supply` 是正整数字符串，乘上 `10^decimals` 后不能超过 `u64`；
+- `image` 和 `metadataUri` 必须是 HTTPS；
+- 图片后缀支持 png/jpg/jpeg/gif/webp/svg/avif；
+- `metadataUri` 最多 200 字符；
+- `description` 最多 2000 个 UTF-8 字节。
+
+改完 `token.config.json` 后必须重新生成 metadata：
+
+```bash
+npm run metadata:build
+npm run metadata:check
+```
+
+### `.env`：部署参数
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `CLUSTER` | `devnet` | `mainnet-beta` / `devnet` / `testnet` / `local` |
+| `RPC_URL` | 集群公共 RPC | 自定义 RPC；含 API key 时不会写入状态文件 |
+| `KEYPAIR_PATH` | `~/.config/solana/id.json` | 付款和初始 mint authority |
+| `RECIPIENT_WALLET` | 无（真实部署必填） | 初始供应量接收者、metadata update authority |
+| `UPDATE_AUTHORITY` | `RECIPIENT_WALLET` | 可单独指定 metadata 更新权限 |
+| `STATE_DIR` | `deployments` | 部署状态目录 |
+| `RESUME_STATE` | 无 | 失败后要恢复的状态文件 |
+| `REVOKE_MINT_AUTHORITY` | `true` | 是否撤销 mint authority |
+| `REVOKE_FREEZE_AUTHORITY` | `true` | 是否撤销 freeze authority |
+| `IMMUTABLE_METADATA` | `false` | 是否把 metadata 设为不可变 |
+| `I_MEAN_MAINNET` | `no` | 主网真实部署必须精确为 `yes` |
+| `AIRDROP` | `false` | 低余额时请求 devnet/testnet/local airdrop |
+| `SKIP_METADATA_PREFLIGHT` | `0` | 仅本地 smoke 使用 |
+
+### CLI 参数
+
+```text
+npm run dry-run
+npm run create:devnet
+npm run create:mainnet
+npm run verify -- <state.json>
+
+node src/create-token.js [flags]
+
+  --dry-run              只打印计划，不发送交易
+  --confirm              执行真实部署
+  --devnet               使用 devnet 集群
+  --testnet              使用 testnet 集群
+  --mainnet              使用 mainnet-beta 集群
+  --local                使用本地 loopback RPC
+  --recipient <pubkey>   覆盖 RECIPIENT_WALLET
+  --keypair <path>       覆盖 KEYPAIR_PATH
+  --state-dir <dir>      覆盖 STATE_DIR
+  --resume <path>        从失败状态恢复
+  --metadata-uri <url>   覆盖 metadata URI
+  --airdrop              请求测试币
+  -h, --help             帮助
+  -v, --version          版本
+```
+
+## Token 身份与元数据
+
+### Logo
+
+- `assets/logo.svg`：矢量源文件，适合继续编辑。
+- `assets/logo-512.png`：链上 metadata 使用的 512×512 PNG。
+- `assets/logo-256.png`：小尺寸备用。
+
+钱包和浏览器对 SVG 的支持并不一致，所以链上只引用 PNG。矢量源文件保留在仓库里，方便以后导出新尺寸。
+
+Logo 是原创的 🍥 鱼板内旋结构：深色圆角方形底、跨性别旗五段圆环、米白鱼板圆片、粉色内旋。没有 Bayer 十字、没有 Progynova 字样、没有包装复制。
+
+### `metadata/token.json`
+
+这个文件由 `npm run metadata:build` 生成，不要手改。它包含：
+
+```json
+{
+  "name": "MtF Coin",
+  "symbol": "MTF",
+  "description": "...",
+  "image": "https://raw.githubusercontent.com/.../assets/logo-512.png",
+  "external_url": "https://github.com/fantuanmtf/mtf-coin",
+  "properties": {
+    "files": [
+      {
+        "uri": "https://raw.githubusercontent.com/.../assets/logo-512.png",
+        "type": "image/png"
+      }
+    ],
+    "category": "image"
+  }
+}
+```
+
+真实部署前，CLI 会：
+
+1. 读取本地 `metadata/token.json`；
+2. 用 `token.config.json` 重新构建一份，比较 SHA-256；
+3. 抓取 `metadataUri` 指向的公开 JSON；
+4. 检查 name/symbol/image/properties 与本地一致；
+5. 不一致就拒绝部署。
+
+### 托管方式的现实限制
+
+默认使用 GitHub raw URL，因为：
+
+- 免费、公开、无需额外账号；
+- 仓库是 public，钱包可以直接访问；
+- 修改 metadata 后重新提交即可。
+
+但要注意：**GitHub 的 `main` 分支内容不是永久不可变的。** 即使链上 metadata 设为 immutable，URI 指向的 JSON 仍然可以被仓库维护者修改。对主网项目，更稳妥的做法是：
+
+- 使用 Arweave / IPFS 的永久 URI；或
+- 使用 **commit-pinned** raw URL（包含 commit hash），部署后不再改；或
+- 使用自己的 HTTPS 静态托管，并把内容哈希写进发布记录。
+
+仓库默认配置适合 devnet 和早期测试；主网发布前请按 [docs/MAINNET_CHECKLIST.md](docs/MAINNET_CHECKLIST.md) 选择最终托管方式。
+
+## 部署流程
+
+`src/create-token.js` 的实际顺序：
+
+1. 加载 `.env`、CLI 参数和 `token.config.json`。
+2. 校验 keypair 权限（真实部署要求 `0600`，组/其他可读会拒绝）。
+3. 校验 recipient、update authority、金额、metadata URI。
+4. 读取 RPC genesis hash，确认集群。
+5. 主网时要求 `I_MEAN_MAINNET=yes`。
+6. 读取本地 metadata，抓取公网 metadata，做一致性预检。
+7. 检查 payer 余额（至少 0.03 SOL；测试网可 `--airdrop`）。
+8. 创建本次部署状态文件。
+9. 依次执行六个步骤，每步保存状态。
+10. 最后从链上重新读取并验证，标记 `complete`。
+
+### 六步状态机
+
+```text
+createMint
+  → createTokenAccount
+  → mintSupply
+  → createMetadata
+  → setAuthorities
+  → verify
+```
+
+每一步的状态是 `pending` / `running` / `done` / `failed`。如果中途失败：
+
+- 状态文件保留失败步骤和错误；
+- 不会自动重试；
+- 不会创建第二个 mint；
+- 修复问题后用 `--resume` 继续。
+
+```bash
+node src/create-token.js --resume deployments/devnet-20261204-120000-abc123.json --confirm
+```
+
+## 部署状态与恢复
+
+状态文件示例（真实文件更长）：
+
+```json
+{
+  "schemaVersion": 1,
+  "status": "complete",
+  "cluster": "devnet",
+  "rpc": {
+    "url": "https://api.devnet.solana.com",
+    "host": "api.devnet.solana.com",
+    "custom": false,
+    "local": false
+  },
+  "payer": "...",
+  "recipient": "...",
+  "updateAuthority": "...",
+  "immutableMetadata": false,
+  "token": {
+    "name": "MtF Coin",
+    "symbol": "MTF",
+    "decimals": 6,
+    "supply": "1000000000",
+    "metadataUri": "https://raw.githubusercontent.com/.../metadata/token.json",
+    "metadataSha256": "...",
+    "image": "https://raw.githubusercontent.com/.../assets/logo-512.png"
+  },
+  "expectedAuthorities": {
+    "mint": null,
+    "freeze": null
+  },
+  "mint": "...",
+  "pendingMint": null,
+  "tokenAccount": "...",
+  "metadata": "...",
+  "signatures": {
+    "createMint": "...",
+    "createTokenAccount": "...",
+    "mintSupply": "...",
+    "createMetadata": "...",
+    "setMintAuthority": "...",
+    "setFreezeAuthority": "..."
+  },
+  "steps": {
+    "createMint": "done",
+    "createTokenAccount": "done",
+    "mintSupply": "done",
+    "createMetadata": "done",
+    "setAuthorities": "done",
+    "verify": "done"
+  },
+  "error": null
+}
+```
+
+安全特性：
+
+- 状态文件以 `wx` 创建，已存在就拒绝覆盖；
+- 保存时写临时文件、`fsync`、再原子 rename；
+- `deployments/` 目录 `0700`，文件 `0600`；
+- **不保存 private key / secret key / mint keypair**；
+- 自定义 RPC URL 只记录 `custom: true`，不记录 URL 或 API key；
+- `rpc.url` 只保留公共集群 URL 和 loopback URL。
+
+恢复时状态里的 cluster、payer、recipient、update authority、token name/symbol/decimals/supply、metadata URI 必须与当前配置完全一致，否则拒绝继续。
+
+## 独立验证
+
+```bash
+npm run verify -- deployments/devnet-20261204-120000-abc123.json
+```
+
+验证脚本会：
+
+1. 读取状态文件，要求 `status === "complete"`；
+2. 从状态或 `RPC_URL` 得到 RPC；
+3. 读取 genesis hash，确认与状态里的 cluster 一致；
+4. 从链上读取 mint：decimals、supply、mint authority、freeze authority；
+5. 从链上读取 ATA：mint、owner、amount；
+6. 从链上读取 Metaplex metadata：PDA、name、symbol、URI；
+7. 逐个检查状态里记录的交易是否存在且没有失败；
+8. 打印人类可读摘要和 JSON。
+
+它不需要私钥，不会发送交易。自定义 RPC 被脱敏时，必须显式设置 `RPC_URL`：
+
+```bash
+RPC_URL=https://your-rpc.example npm run verify -- deployments/mainnet-beta-....json
+```
+
+## 本地测试
+
+### 单元 + 集成测试
+
+```bash
+npm test
+```
+
+覆盖：
+
+- token 配置、UTF-8 字节限制、u64 供应量、HTTPS 校验；
+- metadata 文档构建、哈希、预检；
+- genesis hash 网络识别；
+- 状态文件原子写入、拒绝覆盖、RPC 脱敏；
+- 部署引擎的完整流程、失败恢复、幂等、权限转移、供应量校验；
+- 独立验证；
+- bankrun 集成（如果 `.local/mpl_token_metadata.so` 存在）。
+
+### Bankrun（进程内，最快）
+
+```bash
+npm run fetch:mpl
+npm run smoke:bankrun
+```
+
+`fetch:mpl` 会从主网 RPC 拉取 Metaplex Token Metadata 程序到 `.local/`。这个目录被 gitignore。
+
+如果只运行 `npm test` 而没有 `.so`，bankrun 测试会显示 skipped，不会假装通过。
+
+### 本地验证链（真实交易）
+
+```bash
+npm run get:solana          # 可选：下载 Solana 发布包
+npm run fetch:mpl
+npm run smoke:local
 ```
 
 `smoke:local` 会：
 
-- 在 `127.0.0.1:8899` 启动本地 validator，ledger 在 `.local/test-ledger`。
-- 生成 `.local/smoke-payer.json` 和 `.local/smoke-recipient.json`（仅测试用）。
-- 用本地水龙头给 payer 2 SOL。
-- 部署 `MtF Coin Smoke (MTFS)`，1,000,000 枚，6 位小数。
-- 验证 mint、接收方余额、metadata PDA 和每笔交易。
-- 生成：
-  - `logs/smoke-local-<时间>.log`：完整输出
-  - `logs/validator-<时间>.log`：validator 日志
-  - `logs/smoke-<时间>-deployment.json`：本次的公开地址和签名
+- 找到 `solana-test-validator`（支持 `.local/solana-release/bin`、`.local/solana-src/target/release`、PATH）；
+- 启动本地验证链；
+- 加载 Metaplex 程序；
+- 生成一次性测试 payer/recipient；
+- 用**真实的** `src/create-token.js` 部署；
+- 用 `scripts/verify-deployment.js` 独立验证；
+- 把状态快照复制到 `logs/`。
 
-日志里只有公开地址、签名和程序日志，没有私钥。
+所有测试私钥只存在于 `.local/`，被 gitignore，绝对不要用于主网。
 
-> 本地测试用的 metadata URI 是 `https://example.com/mtf-smoke.json`，只用于让 Metaplex 指令通过；真实发布前要换成你自己的公网 JSON。
-
-### 没有 validator 时的 bankrun 冒烟
-
-如果预编译 validator 下载不下来，或者只想先快速验证完整发币流程，可以用 `solana-bankrun`。它把 Solana 1.18 runtime 直接跑在 Node 进程里，不需要 RPC、水龙头或独立链进程；SPL Token、Associated Token Account 和 Metaplex 程序都在同一个进程里执行。
+### 语法检查
 
 ```bash
-npm run fetch:mpl       # 只需要执行一次，下载 Metaplex 程序
-npm run smoke:bankrun   # 本地进程内发币 + 验证，日志写到 logs/
+npm run check
 ```
 
-它会创建真实的 mint、ATA、初始供应量和 Metaplex metadata，并验证 mint/ATA/metadata、权限转移和撤销，以及 6 笔交易的状态。日志：
+它会递归检查 `src/`、`scripts/`、`test/` 下的所有 `.js` 文件，不需要手动维护文件列表。
 
-- `logs/smoke-bankrun-<时间>.log`：完整输出
-- `logs/smoke-bankrun-latest.log`：最近一次
-- `logs/smoke-bankrun-<时间>.json`：公开地址和签名摘要
-
-bankrun 是进程内测试 runtime，不是常驻的私有链，也没有 HTTP RPC；它的 ledger 在进程结束时消失。要长期保留本地链状态，还是需要 `solana-test-validator`。
-
-### 想自己编译 Solana
-
-预编译包已经够用；如果你坚持从源码构建（耗 10GB+ 磁盘、较长时间、8GB 内存更稳妥）：
+### 源码包与交接
 
 ```bash
-git clone --depth 1 --branch v1.18.26 https://gitee.com/mirrors/solana.git .local/solana-src
-cd .local/solana-src
-cargo build --release --bin solana-test-validator
+npm run package
 ```
 
-然后把 `SOLANA_TEST_VALIDATOR` 指向 `target/release/solana-test-validator` 再跑 `npm run smoke:local`。这一步没有在本次环境里编译验证；优先用 `npm run get:solana`。
+`scripts/package.sh` 只打包当前 `HEAD` 中 git 跟踪的文件，生成 `dist/*-source.tar.xz` 和对应的 `.sha256`。它不会包含 `node_modules/`、`.env`、keypair、`deployments/`、`logs/`、`.local/` 或 validator 二进制。工作区不干净时会拒绝打包，避免把未提交的东西误当成发布内容。
 
-## Devnet 部署
+离线验证器和本地链测试的详细步骤见 [HANDOFF.md](HANDOFF.md)。
 
-确保接收地址已经填好，然后：
+## 主网前检查
 
-```bash
-npm run create:devnet -- --airdrop
-```
+完整清单见 [docs/MAINNET_CHECKLIST.md](docs/MAINNET_CHECKLIST.md)。最低要求：
 
-`--airdrop` 只在 devnet 生效：余额低于 0.02 SOL 时向水龙头申请 2 SOL。如果钱包已经有 devnet SOL，可以不加。
+- [ ] `token.config.json` 的 name/symbol/supply/description 已最终确认；
+- [ ] `assets/logo-512.png` 已确认是最终版；
+- [ ] `metadata/token.json` 已重新生成并提交；
+- [ ] metadata URI 在无登录的浏览器里可以打开；
+- [ ] image URL 在无登录的浏览器里可以打开；
+- [ ] `RECIPIENT_WALLET` 是你控制的地址，且已核对至少两遍；
+- [ ] payer 有足够 SOL（建议至少 0.05 SOL，留出余量）；
+- [ ] `RPC_URL` 是可信主网 RPC，且你理解它可能记录请求；
+- [ ] 使用专用 keypair，权限 `0600`，不在共享机器上；
+- [ ] 先跑 `npm run dry-run`，再跑一次 devnet；
+- [ ] 决定 `IMMUTABLE_METADATA`，并理解它只冻结链上 URI，不冻结 GitHub 内容；
+- [ ] 阅读 [SECURITY.md](SECURITY.md)。
 
-如果 `api.devnet.solana.com` 在你的网络不可达（`fetch failed` / timeout），在 `.env` 里换一个可用的 devnet RPC，例如：
+## 安全模型
 
-```env
-RPC_URL=https://devnet.rpcpool.com
-```
+### 已实现的防护
 
-如果该 RPC 的水龙头也关闭，去 https://faucet.solana.com 领 devnet SOL，然后不加 `--airdrop` 直接运行。
+- **主网三层门**：cluster flag + genesis hash + `I_MEAN_MAINNET=yes`。
+- **网络不匹配拒绝**：自定义 RPC、代理、错误 endpoint 都会被 genesis hash 检查拦住。
+- **keypair 权限**：真实部署拒绝 group/world-readable 文件。
+- **recipient 必填**：真实部署不允许默默把全部供应量留给 payer。
+- **metadata 预检**：本地/远程 JSON 不一致就拒绝。
+- **状态不覆盖**：每次部署独立文件，避免旧记录被静默覆盖。
+- **失败不重开 mint**：`pendingMint` + mint 存在性检查。
+- **RPC 脱敏**：API key 不进入状态文件。
+- **默认撤销权限**：mint/freeze 默认撤销，供应量固定。
+- **独立验证**：不依赖部署时内存，链上重新读取。
 
-成功后会在项目根目录生成 `deployment.json`，里面有：
+### 已知边界
 
-- `mint`：代币 mint 地址
-- `tokenAccount`：接收方的 ATA
-- `metadata`：Metaplex metadata PDA
-- `signatures`：每一步的交易签名
+- **RPC 是信任边界**：恶意 RPC 可以返回错误数据。使用可信 RPC，并在验证时换一个 RPC 复核。
+- **GitHub raw 内容可变**：见“托管方式的现实限制”。
+- **Metadata immutable 不等于内容 immutable**：链上只冻结 URI。
+- **依赖审计**：当前 `npm audit` 会报告 `@solana/web3.js` v1 依赖链里的 `bigint-buffer` 等问题（3 high / 12 moderate）。不要盲目运行 `npm audit fix`，它建议把 `@solana/spl-token` 降到 `0.1.8`，那会破坏兼容性。迁移到 web3.js v3 / `@solana/kit` 是后续独立任务。
+- **本地 smoke 需要 Linux x86_64 validator**：CI 会跑单元/集成测试和独立的 bankrun job；真实 `solana-test-validator` smoke 是开发者机器上的额外检查。
+- **没有多签/硬件钱包集成**：当前用文件 keypair。大额主网部署建议先用小额测试，或改用多签/硬件钱包流程。
 
-在 Solana Explorer 查看：
+### 报告安全问题
 
-```text
-https://explorer.solana.com/address/<MINT>?cluster=devnet
-```
-
-## 主网部署
-
-主网会花真 SOL。建议先用 devnet 完整跑一遍，确认名称、符号、logo、接收地址都没问题。
-
-1. 把 `.env` 里的 `CLUSTER` 改成 `mainnet-beta`。
-2. 给付款钱包充值至少约 `0.02 SOL`。
-3. 确认 `RECIPIENT_WALLET` 是朋友控制的钱包。
-4. 把 `I_MEAN_MAINNET` 改成 `yes`。
-5. 运行：
-
-```bash
-npm run create:mainnet
-```
-
-脚本还会要求 `--confirm`（`create:mainnet` 已经包含），并且在检测到 mainnet RPC 时检查 `I_MEAN_MAINNET=yes`。两个条件缺一不可。
-
-主网 Explorer：
-
-```text
-https://explorer.solana.com/address/<MINT>
-```
-
-## 交付和权限
-
-部署完成后，把 `deployment.json` 和 mint 地址发给朋友。默认情况下：
-
-- 初始供应量已经在朋友的 ATA 里。
-- mint authority 已经转给朋友（除非 `REVOKE_MINT_AUTHORITY=true`）。
-- freeze authority 已经撤销（除非 `REVOKE_FREEZE_AUTHORITY=true`）。
-- metadata update authority 是朋友的钱包（除非 `IMMUTABLE_METADATA=true`）。
-
-付款钱包在交付后不再需要参与日常维护。朋友可以用 Phantom / Backpack / Solflare 导入 mint 地址查看和转账。
-
-如果朋友想要“固定总量、永不增发”的承诺，把 `REVOKE_MINT_AUTHORITY=true`；如果以后还可能增发，就保持 `false`，由朋友自己控制。
-
-## 安全注意事项
-
-- `.env`、`keypair.json`、`deployment.json`、`.local/` 已加入 `.gitignore`，不要提交。
-- 用专用钱包，不要用存有大额资产的主钱包。
-- `deployment.json` 只有公开地址和签名，没有私钥；但仍建议只私下发给朋友。
-- 创建 mint 时使用的临时 mint keypair 不会保存；mint 地址会立即写入 `deployment.json`。如果脚本在中间失败，先看这个文件里的地址，不要重复创建。
-- 主网运行前，先确认接收地址无误。链上转账不可撤销。
-- 公共 RPC 可能限流；如果遇到 429，把 `RPC_URL` 换成自己的 RPC。
-
-## 常见问题
-
-**`Keypair not found`**
-
-运行 `npm run keygen -- ./keypair.json`，或把 `KEYPAIR_PATH` 指向已有 keypair。
-
-**`Payer needs at least 0.02 SOL`**
-
-给付款地址转 SOL；devnet 可以加 `--airdrop`。
-
-**`fetch failed` / `Connection timed out`**
-
-当前 RPC 不可达。换一个可用的 `RPC_URL`（见上面 Devnet 部署的说明），或检查网络/代理。
-
-**`METADATA_URI is required for a real run`**
-
-先把 `metadata/token.json` 上传到公网，再把 URL 填进 `.env`。
-
-**`Refusing mainnet run`**
-
-把 `.env` 里的 `I_MEAN_MAINNET` 改成 `yes`，并确认你真的要花主网 SOL。
-
-**`METADATA_URI must be at most 200 characters`**
-
-换一个短一点的 URL，或用短域名/短路径。
-
-**钱包里看不到 token**
-
-用 mint 地址手动添加 token；有些钱包需要几分钟缓存 metadata。
+请不要在公开 issue 里贴私钥、RPC key 或未修复的漏洞细节。见 [SECURITY.md](SECURITY.md)。
 
 ## 目录结构
 
 ```text
-mtf-coin/
-├── src/
-│   ├── config.js        # 参数、环境变量、安全检查
-│   ├── create-token.js  # 部署主脚本
-│   └── keygen.js        # 生成专用 keypair
+.
 ├── assets/
-│   └── logo.svg         # 占位 logo，可替换
+│   ├── logo.svg                 # 矢量源文件
+│   ├── logo-512.png             # 链上 metadata 使用
+│   └── logo-256.png
+├── docs/
+│   ├── ARCHITECTURE.md
+│   └── MAINNET_CHECKLIST.md
 ├── metadata/
-│   └── token.json       # 上传到公网的 metadata 模板
+│   └── token.json               # 由 token.config.json 生成
 ├── scripts/
-│   ├── get-solana-release.sh # 下载预编译 solana-test-validator
-│   ├── fetch-mpl-program.js  # 从主网取 Metaplex 程序
-│   ├── smoke-local.sh        # 本地 validator 冒烟测试
-│   ├── smoke-bankrun.js      # 无 validator 的进程内冒烟测试
-│   └── verify-local.js       # 链上核对 mint/ATA/metadata/交易
-├── logs/                # 冒烟测试日志（运行后生成）
+│   ├── build-metadata.js
+│   ├── fetch-mpl-program.js
+│   ├── get-solana-release.sh
+│   ├── package.sh
+│   ├── smoke-bankrun.js
+│   ├── smoke-local.sh
+│   └── verify-deployment.js
+├── src/
+│   ├── config.js                # 参数、env、keypair、校验
+│   ├── create-token.js          # CLI 入口
+│   ├── deploy/
+│   │   ├── engine.js            # 六步状态机 + 链无关验证
+│   │   ├── web3-chain.js        # 真实 Solana 适配器
+│   │   └── bankrun-chain.js     # bankrun 适配器
+│   ├── keygen.js
+│   ├── metadata.js              # metadata 构建/校验/预检
+│   ├── metaplex.js              # 共享 Metaplex 指令构建
+│   ├── network.js               # genesis hash / 网络门
+│   ├── state.js                 # 原子状态文件 + RPC 脱敏
+│   ├── verify.js
+│   └── verify-deployment.js
+├── test/
+│   ├── integration/
+│   ├── unit/
+│   └── helpers/
+├── token.config.json            # 唯一 token 身份
 ├── .env.example
-├── package.json
-└── README.md
+├── .nvmrc
+├── LICENSE
+├── README.md
+└── SECURITY.md
 ```
+
+## 常见问题
+
+### 为什么默认撤销 mint authority？
+
+因为这是一个固定供应的社区 meme token。撤销后没有人能增发，持有者不需要信任某个地址“不会增发”。如果你确实需要增发，设置 `REVOKE_MINT_AUTHORITY=false`，并在社区文档里明确说明。
+
+### 部署失败后可以再运行一次 `create:devnet` 吗？
+
+不要。先看状态文件里的 `error.step` 和 `error.message`，修复后使用 `--resume`。重新运行会创建一个新的 mint，并可能覆盖你对旧部署的认知。
+
+### 为什么 `deployment.json` 不见了？
+
+新版本使用 `deployments/` 下的每次独立状态文件，避免根目录单文件被覆盖。旧的 `deployment.json` 是历史 smoke 产物，已被 gitignore。
+
+### 为什么 `npm test` 里 bankrun 显示 skipped？
+
+缺少 `.local/mpl_token_metadata.so`。运行 `npm run fetch:mpl` 后再试。它是可选的集成测试，不会假装通过。
+
+### 可以把 `I_MEAN_MAINNET=yes` 写进 `.env` 然后一直留着吗？
+
+不建议。主网部署完成后把它改回 `no`，避免下次误操作。主网门仍然会检查 genesis hash，但少一层人为确认总是更好。
+
+### 这个 token 和补佳乐/Bayer 有关系吗？
+
+没有。Logo 只参考了粉色内旋的视觉语言，是原创鱼板图案；没有使用 Bayer 十字、Progynova 字样或包装素材，也不含医疗声明。
+
+## License 与免责声明
+
+代码使用 [MIT License](LICENSE)。Logo 和文档也随仓库以 MIT 发布；如需单独使用 Logo，请保留来源说明。
+
+MTF 是 meme token，**没有内在价值、没有资产背书、没有收益承诺、不是证券**。本项目不构成投资、财务、法律或医疗建议。部署和使用前请自行评估风险，并遵守你所在司法辖区的法律。

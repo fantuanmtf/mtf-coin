@@ -1,13 +1,35 @@
 {
   "name": "mtf-coin",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Minimal Solana SPL token deployment tool for a community meme token.",
+  "description": "Safety-first Solana SPL token deployment toolkit for MtF Coin (MTF), a trans meme token for tipping.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fantuanmtf/mtf-coin.git"
+  },
+  "homepage": "https://github.com/fantuanmtf/mtf-coin",
+  "bugs": {
+    "url": "https://github.com/fantuanmtf/mtf-coin/issues"
+  },
+  "keywords": [
+    "solana",
+    "spl-token",
+    "metaplex",
+    "meme-coin",
+    "transgender",
+    "tipping"
+  ],
   "engines": {
     "node": ">=20"
   },
   "scripts": {
+    "test": "node --test",
+    "test:unit": "node --test test/unit",
+    "test:integration": "node --test test/integration",
+    "metadata:build": "node scripts/build-metadata.js",
+    "metadata:check": "node scripts/build-metadata.js --check",
     "keygen": "node src/keygen.js",
     "dry-run": "node src/create-token.js --dry-run",
     "create:devnet": "node src/create-token.js --devnet --confirm",
@@ -16,8 +38,11 @@
     "fetch:mpl": "node scripts/fetch-mpl-program.js",
     "smoke:local": "bash scripts/smoke-local.sh",
     "smoke:bankrun": "node scripts/smoke-bankrun.js",
-    "verify:local": "node scripts/verify-local.js",
-    "check": "node --check src/config.js && node --check src/create-token.js && node --check src/keygen.js && node --check scripts/verify-local.js && node --check scripts/fetch-mpl-program.js && node --check scripts/smoke-bankrun.js"
+    "verify": "node scripts/verify-deployment.js",
+    "verify:local": "node scripts/verify-deployment.js",
+    "check": "node scripts/check-syntax.js",
+    "ci": "npm run metadata:check && npm run check && npm test",
+    "package": "bash scripts/package.sh"
   },
   "dependencies": {
     "@metaplex-foundation/mpl-token-metadata": "^4.0.0",

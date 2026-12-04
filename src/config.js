@@ -2,12 +2,57 @@ import 'dotenv/config';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Keypair, PublicKey } from '@solana/web3.js';
 
-const CLUSTERS = {
-  devnet: 'https://api.devnet.solana.com',
+import {
+  MAX_URI_LENGTH,
+  assertHttpsUrl,
+  loadTokenConfig,
+  normalizeTokenConfig,
+} from './metadata.js';
+import { assertRpcTransportSecurity } from './network.js';
+
+export const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+
+export const CLUSTERS = Object.freeze({
   'mainnet-beta': 'https://api.mainnet-beta.solana.com',
-};
+  devnet: 'https://api.devnet.solana.com',
+  testnet: 'https://api.testnet.solana.com',
+  local: 'http://127.0.0.1:8899',
+});
+
+const TRUE_VALUES = new Set(['1', 'true', 'yes', 'on']);
+const FALSE_VALUES = new Set(['0', 'false', 'no', 'off']);
+
+export function readBool(env, name, fallback) {
+  const raw = env?.[name];
+  if (raw === undefined || raw === null || raw === '') {
+    return fallback;
+  }
+  const value = String(raw).trim().toLowerCase();
+  if (TRUE_VALUES.has(value)) {
+    return true;
+  }
+  if (FALSE_VALUES.has(value)) {
+    return false;
+  }
+  throw new Error(
+    `${name} must be true or false (accepted: true/false/yes/no/on/off/1/0)`,
+  );
+}
+
+export function readInt(env, name, fallback, { min = 0, max = Number.MAX_SAFE_INTEGER } = {}) {
+  const raw = env?.[name];
+  if (raw === undefined || raw === null || raw === '') {
+    return fallback;
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw new Error(`${name} must be an integer between ${min} and ${max}`);
+  }
+  return value;
+}
 
 export function parseArgs(argv = process.argv) {
   const args = {
@@ -17,12 +62,33 @@ export function parseArgs(argv = process.argv) {
     cluster: null,
     recipient: null,
     keypair: null,
+    stateDir: null,
+    resume: null,
+    metadataUri: null,
     help: false,
+    version: false,
   };
 
-  for (let i = 2; i < argv.length; i += 1) {
-    const arg = argv[i];
-    switch (arg) {
+  const setCluster = (cluster) => {
+    if (args.cluster && args.cluster !== cluster) {
+      throw new Error(
+        `conflicting cluster flags: ${args.cluster} and ${cluster}`,
+      );
+    }
+    args.cluster = cluster;
+  };
+
+  const readValue = (index, flag) => {
+    const value = argv[index + 1];
+    if (!value || value.startsWith('--')) {
+      throw new Error(`${flag} requires a value`);
+    }
+    return value;
+  };
+
+  for (let index = 2; index < argv.length; index += 1) {
+    const flag = argv[index];
+    switch (flag) {
       case '--dry-run':
         args.dryRun = true;
         break;
@@ -33,164 +99,302 @@ export function parseArgs(argv = process.argv) {
         args.airdrop = true;
         break;
       case '--devnet':
-        args.cluster = 'devnet';
+        setCluster('devnet');
         break;
       case '--mainnet':
-        args.cluster = 'mainnet-beta';
+        setCluster('mainnet-beta');
+        break;
+      case '--testnet':
+        setCluster('testnet');
+        break;
+      case '--local':
+        setCluster('local');
         break;
       case '--recipient':
-        args.recipient = argv[++i];
+        args.recipient = readValue(index, '--recipient');
+        index += 1;
         break;
       case '--keypair':
-        args.keypair = argv[++i];
+        args.keypair = readValue(index, '--keypair');
+        index += 1;
+        break;
+      case '--state-dir':
+        args.stateDir = readValue(index, '--state-dir');
+        index += 1;
+        break;
+      case '--resume':
+        args.resume = readValue(index, '--resume');
+        index += 1;
+        break;
+      case '--metadata-uri':
+        args.metadataUri = readValue(index, '--metadata-uri');
+        index += 1;
         break;
       case '--help':
       case '-h':
         args.help = true;
         break;
+      case '--version':
+      case '-v':
+        args.version = true;
+        break;
       default:
-        throw new Error(`Unknown argument: ${arg}`);
+        throw new Error(`unknown argument: ${flag}`);
     }
+  }
+
+  if (args.dryRun && args.confirm) {
+    throw new Error('cannot combine --dry-run and --confirm');
   }
 
   return args;
 }
 
-function loadKeypair(keypairPath, { allowMissing = false } = {}) {
-  if (keypairPath && fs.existsSync(keypairPath)) {
-    const raw = JSON.parse(fs.readFileSync(keypairPath, 'utf8'));
-    if (!Array.isArray(raw)) {
-      throw new Error(`Keypair file must be a JSON array: ${keypairPath}`);
-    }
-    return Keypair.fromSecretKey(Uint8Array.from(raw));
+function expandHome(value) {
+  if (value === '~') {
+    return os.homedir();
   }
-
-  if (allowMissing) {
-    return Keypair.generate();
-  }
-
-  throw new Error(
-    `Keypair not found at ${keypairPath}. Set KEYPAIR_PATH or create one with: npm run keygen -- ./keypair.json`,
-  );
-}
-
-function readInt(name, fallback, { min = 0, max = Number.MAX_SAFE_INTEGER } = {}) {
-  const raw = process.env[name];
-  if (raw === undefined || raw === '') return fallback;
-
-  const value = Number(raw);
-  if (!Number.isSafeInteger(value) || value < min || value > max) {
-    throw new Error(`${name} must be an integer between ${min} and ${max}, got: ${raw}`);
+  if (value.startsWith('~/')) {
+    return path.join(os.homedir(), value.slice(2));
   }
   return value;
 }
 
-function readBool(name, fallback) {
-  const raw = process.env[name];
-  if (raw === undefined || raw === '') return fallback;
+export function loadKeypair(
+  keypairPath,
+  {
+    allowMissing = false,
+    fsImpl = fs,
+    keypairFactory = Keypair.generate,
+  } = {},
+) {
+  let raw;
+  try {
+    raw = fsImpl.readFileSync(keypairPath, 'utf8');
+  } catch (error) {
+    if (allowMissing && error.code === 'ENOENT') {
+      return keypairFactory();
+    }
+    throw new Error(
+      `unable to read keypair at ${keypairPath}: ${error.message}. Run "npm run keygen -- ./keypair.json" and fund the public key.`,
+    );
+  }
 
-  const value = raw.toLowerCase();
-  if (['1', 'true', 'yes', 'on'].includes(value)) return true;
-  if (['0', 'false', 'no', 'off'].includes(value)) return false;
-  throw new Error(`${name} must be true/false, got: ${raw}`);
+  let values;
+  try {
+    values = JSON.parse(raw);
+  } catch {
+    throw new Error(`invalid keypair JSON at ${keypairPath}`);
+  }
+
+  try {
+    if (!Array.isArray(values) || values.length !== 64) {
+      throw new Error('expected a 64-byte secret key array');
+    }
+    return Keypair.fromSecretKey(Uint8Array.from(values));
+  } catch (error) {
+    throw new Error(`invalid keypair at ${keypairPath}: ${error.message}`);
+  }
 }
 
-export function loadConfig(argv = process.argv) {
+export function checkKeypairPermissions(
+  keypairPath,
+  { strict = false, fsImpl = fs } = {},
+) {
+  if (process.platform === 'win32') {
+    return null;
+  }
+
+  let stat;
+  try {
+    stat = fsImpl.statSync(keypairPath);
+  } catch {
+    return null;
+  }
+
+  const mode = stat.mode & 0o777;
+  if ((mode & 0o077) === 0) {
+    return null;
+  }
+
+  const warning =
+    `keypair file is readable by group/others (mode ${mode.toString(8)}); ` +
+    `run: chmod 600 ${keypairPath}`;
+  if (strict) {
+    throw new Error(warning);
+  }
+  return warning;
+}
+
+function parsePublicKey(value, field) {
+  try {
+    return new PublicKey(value);
+  } catch {
+    throw new Error(`${field} is not a valid Solana public key: ${value}`);
+  }
+}
+
+export function loadConfig({
+  argv = process.argv,
+  env = process.env,
+  tokenConfigPath,
+  tokenConfig,
+  cwd = process.cwd(),
+  fsImpl = fs,
+  keypairFactory = Keypair.generate,
+} = {}) {
   const args = parseArgs(argv);
   if (args.help) {
     return { help: true, args };
   }
-
-  const cluster = args.cluster || process.env.CLUSTER || 'devnet';
-  if (!CLUSTERS[cluster]) {
-    throw new Error(`CLUSTER must be one of ${Object.keys(CLUSTERS).join(', ')}, got: ${cluster}`);
+  if (args.version) {
+    return { version: true, args };
   }
 
-  const rpcUrl = process.env.RPC_URL || CLUSTERS[cluster];
-  const keypairPath =
-    args.keypair || process.env.KEYPAIR_PATH || path.join(os.homedir(), '.config/solana/id.json');
-  const keypair = loadKeypair(keypairPath, { allowMissing: args.dryRun });
+  const cluster = args.cluster || env.CLUSTER || 'devnet';
+  if (!Object.hasOwn(CLUSTERS, cluster)) {
+    throw new Error(
+      `unsupported cluster: ${cluster}; expected one of ${Object.keys(CLUSTERS).join(', ')}`,
+    );
+  }
+
+  const rpcUrl = env.RPC_URL || CLUSTERS[cluster];
+  try {
+    new URL(rpcUrl);
+  } catch {
+    throw new Error(`invalid RPC_URL: ${rpcUrl}`);
+  }
+  assertRpcTransportSecurity(rpcUrl);
+
+  const resolvedTokenConfigPath =
+    tokenConfigPath || env.TOKEN_CONFIG || path.join(ROOT, 'token.config.json');
+  const token = tokenConfig
+    ? normalizeTokenConfig(tokenConfig)
+    : loadTokenConfig(resolvedTokenConfigPath, { fsImpl });
+
+  const metadataUri = args.metadataUri || env.METADATA_URI || token.metadataUri;
+  assertHttpsUrl(metadataUri, 'metadataUri');
+  if (metadataUri.length > MAX_URI_LENGTH) {
+    throw new Error(`metadataUri must be at most ${MAX_URI_LENGTH} characters`);
+  }
+
+  const keypairPath = path.resolve(
+    cwd,
+    expandHome(args.keypair || env.KEYPAIR_PATH || '~/.config/solana/id.json'),
+  );
+
+  const warnings = [];
+  const isRealRun = args.confirm && !args.dryRun;
+  const keypair = loadKeypair(keypairPath, {
+    allowMissing: !isRealRun,
+    fsImpl,
+    keypairFactory,
+  });
+
+  const permissionWarning = checkKeypairPermissions(keypairPath, {
+    strict: isRealRun,
+    fsImpl,
+  });
+  if (permissionWarning) {
+    warnings.push(permissionWarning);
+  }
+
   const payer = keypair.publicKey.toBase58();
 
-  const recipientRaw = args.recipient || process.env.RECIPIENT_WALLET;
-  if (args.confirm && !recipientRaw) {
-    throw new Error('RECIPIENT_WALLET is required for a real run. Set the friend wallet explicitly.');
-  }
-
-  let recipient;
-  try {
-    recipient = new PublicKey(recipientRaw || payer).toBase58();
-  } catch {
-    throw new Error(`RECIPIENT_WALLET is not a valid Solana address: ${recipientRaw}`);
-  }
-
-  const name = process.env.TOKEN_NAME || 'MtF Coin';
-  const symbol = process.env.TOKEN_SYMBOL || 'MTF';
-  if (name.length === 0 || name.length > 32) {
-    throw new Error('TOKEN_NAME must be 1-32 characters');
-  }
-  if (symbol.length === 0 || symbol.length > 10) {
-    throw new Error('TOKEN_SYMBOL must be 1-10 characters');
-  }
-
-  const decimals = readInt('TOKEN_DECIMALS', 6, { min: 0, max: 9 });
-  const supply = readInt('TOKEN_SUPPLY', 1_000_000_000, { min: 1 });
-  const metadataUri = process.env.METADATA_URI || (args.dryRun ? 'https://example.com/mtf-coin.json' : null);
-
-  if (args.confirm && !metadataUri) {
+  const recipientRaw = args.recipient || env.RECIPIENT_WALLET;
+  if (!recipientRaw && isRealRun) {
     throw new Error(
-      'METADATA_URI is required for a real run. Upload metadata/token.json and set METADATA_URI.',
+      'RECIPIENT_WALLET is required for a real run; pass --recipient <address> or set RECIPIENT_WALLET',
     );
   }
-  if (metadataUri && metadataUri.length > 200) {
-    throw new Error('METADATA_URI must be at most 200 characters (Metaplex limit)');
+  const recipient = recipientRaw
+    ? parsePublicKey(recipientRaw, 'recipient')
+    : keypair.publicKey;
+
+  const updateAuthorityRaw = env.UPDATE_AUTHORITY || recipient.toBase58();
+  const updateAuthority = parsePublicKey(updateAuthorityRaw, 'UPDATE_AUTHORITY');
+
+  const revokeMintAuthority = readBool(env, 'REVOKE_MINT_AUTHORITY', true);
+  const revokeFreezeAuthority = readBool(env, 'REVOKE_FREEZE_AUTHORITY', true);
+  const immutableMetadata = readBool(env, 'IMMUTABLE_METADATA', false);
+  const airdrop = args.airdrop || readBool(env, 'AIRDROP', false);
+  const isMainnet = cluster === 'mainnet-beta';
+
+  if (isRealRun && isMainnet && env.I_MEAN_MAINNET !== 'yes') {
+    throw new Error(
+      'mainnet transaction blocked: set I_MEAN_MAINNET=yes after verifying the recipient and token config',
+    );
   }
 
-  const revokeMintAuthority = readBool('REVOKE_MINT_AUTHORITY', false);
-  const revokeFreezeAuthority = readBool('REVOKE_FREEZE_AUTHORITY', true);
-  const immutableMetadata = readBool('IMMUTABLE_METADATA', false);
-  const isMainnet = cluster === 'mainnet-beta' || /mainnet/i.test(rpcUrl);
-
-  if (args.confirm && !args.dryRun && isMainnet && process.env.I_MEAN_MAINNET !== 'yes') {
-    throw new Error(
-      'Refusing mainnet run. Set I_MEAN_MAINNET=yes to confirm you understand this spends real SOL.',
+  if (recipient.toBase58() === payer) {
+    warnings.push(
+      'recipient is the same as the payer; verify that this is intentional before launch',
     );
+  }
+
+  const stateDir = path.resolve(cwd, args.stateDir || env.STATE_DIR || 'deployments');
+  const resumeRaw = args.resume || env.RESUME_STATE;
+  const resumePath = resumeRaw ? path.resolve(cwd, resumeRaw) : null;
+  if (resumePath && !fsImpl.existsSync(resumePath)) {
+    throw new Error(`resume file not found: ${resumePath}`);
   }
 
   return {
     help: false,
+    version: false,
     args,
     cluster,
     rpcUrl,
     isMainnet,
+    isRealRun,
+    dryRun: args.dryRun || !args.confirm,
+    confirm: args.confirm,
     keypairPath,
     keypair,
     payer,
-    recipient,
-    name,
-    symbol,
-    decimals,
-    supply,
+    recipient: recipient.toBase58(),
+    updateAuthority: updateAuthority.toBase58(),
+    token,
+    name: token.name,
+    symbol: token.symbol,
+    decimals: token.decimals,
+    supply: token.supply,
+    image: token.image,
     metadataUri,
     revokeMintAuthority,
     revokeFreezeAuthority,
     immutableMetadata,
+    airdrop,
+    stateDir,
+    resumePath,
+    warnings,
   };
 }
 
 export function printHelp() {
-  console.log(`Usage: node src/create-token.js [options]
+  console.log(`MtF Coin deployment tool
 
-Options:
-  --dry-run              Validate config and print the plan without sending transactions
-  --confirm              Send transactions (required for a real run)
-  --devnet               Use Solana devnet (default)
-  --mainnet              Use Solana mainnet-beta (requires I_MEAN_MAINNET=yes)
-  --airdrop              Request a devnet airdrop if the payer balance is low
-  --recipient <PUBKEY>   Recipient wallet (defaults to payer)
-  --keypair <PATH>       Path to a Solana keypair JSON file
-  -h, --help             Show this help
+Usage:
+  npm run dry-run
+  npm run create:devnet
+  npm run create:mainnet
 
-Environment variables: see .env.example
+Flags:
+  --dry-run            Validate config and print the plan; no transaction
+  --confirm            Required for a real transaction
+  --airdrop            Request devnet SOL if the payer is short
+  --devnet             Use Solana devnet (default)
+  --mainnet            Use Solana mainnet-beta
+  --testnet            Use Solana testnet
+  --local              Use http://127.0.0.1:8899
+  --recipient <pubkey> Recipient and metadata update authority
+  --keypair <path>     Payer keypair JSON (mode 600)
+  --state-dir <path>   Deployment state directory (default: deployments/)
+  --resume <path>      Resume a saved deployment state
+  --metadata-uri <url> Override the metadata JSON URL
+  -h, --help           Show this help
+  -v, --version        Show the version
+
+Environment variables: see .env.example.
 `);
 }

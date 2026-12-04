@@ -1,0 +1,10 @@
+{
+  "name": "MtF Coin",
+  "symbol": "MTF",
+  "decimals": 6,
+  "supply": "1000000000",
+  "description": "MtF Coin is a trans community meme token on Solana, made for tipping and visibility. No intrinsic value, no backing, no promises, and not a security. Fixed supply; mint and freeze authorities are revoked by default.",
+  "image": "https://raw.githubusercontent.com/fantuanmtf/mtf-coin/main/assets/logo-512.png",
+  "externalUrl": "https://github.com/fantuanmtf/mtf-coin",
+  "metadataUri": "https://raw.githubusercontent.com/fantuanmtf/mtf-coin/main/metadata/token.json"
+}

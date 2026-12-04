@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+      - name: Set up Node
+        uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Check generated metadata is current
+        run: npm run metadata:check
+      - name: Syntax check
+        run: npm run check
+      - name: Unit and integration tests
+        run: npm test
+
+  bankrun:
+    name: bankrun
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+      - name: Set up Node
+        uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Fetch Metaplex Token Metadata program
+        run: |
+          for attempt in 1 2 3; do
+            if npm run fetch:mpl; then
+              exit 0
+            fi
+            echo "fetch:mpl failed (attempt $attempt/3); retrying..." >&2
+            sleep 5
+          done
+          echo "fetch:mpl failed after 3 attempts" >&2
+          exit 1
+      - name: Bankrun deployment smoke test
+        run: npm run smoke:bankrun

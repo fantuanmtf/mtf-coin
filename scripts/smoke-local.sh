@@ -16,6 +16,7 @@ VALIDATOR_LOG="$LOG_DIR/validator-$STAMP.log"
 PAYER_KEYPAIR="$ROOT/.local/smoke-payer.json"
 RECIPIENT_KEYPAIR="$ROOT/.local/smoke-recipient.json"
 METAPLEX_SO="$ROOT/.local/mpl_token_metadata.so"
+STATE_DIR="$ROOT/.local/smoke-local-state/$STAMP"
 
 mkdir -p "$LOG_DIR" "$ROOT/.local"
 exec > >(tee -a "$LOG") 2>&1
@@ -24,6 +25,10 @@ VALIDATOR="${SOLANA_TEST_VALIDATOR:-}"
 if [[ -z "$VALIDATOR" ]]; then
   if [[ -x "$ROOT/.local/solana-release/bin/solana-test-validator" ]]; then
     VALIDATOR="$ROOT/.local/solana-release/bin/solana-test-validator"
+  elif [[ -x "$ROOT/.local/solana-src/target/release/solana-test-validator" ]]; then
+    VALIDATOR="$ROOT/.local/solana-src/target/release/solana-test-validator"
+  elif [[ -x "$ROOT/.local/solana-src/validator/solana-test-validator" ]]; then
+    VALIDATOR="$ROOT/.local/solana-src/validator/solana-test-validator"
   elif command -v solana-test-validator >/dev/null 2>&1; then
     VALIDATOR="$(command -v solana-test-validator)"
   fi
@@ -147,24 +152,26 @@ fi
 
 echo
 echo "=== deploying a real token to the local validator ==="
+rm -rf "$STATE_DIR"
+SKIP_METADATA_PREFLIGHT=1 \
 RPC_URL="$RPC_URL" \
 KEYPAIR_PATH="$PAYER_KEYPAIR" \
 RECIPIENT_WALLET="$RECIPIENT_PUB" \
-TOKEN_NAME="MtF Coin Smoke" \
-TOKEN_SYMBOL="MTFS" \
-TOKEN_DECIMALS=6 \
-TOKEN_SUPPLY=1000000 \
-METADATA_URI="https://example.com/mtf-smoke.json" \
-REVOKE_MINT_AUTHORITY=false \
-REVOKE_FREEZE_AUTHORITY=true \
-IMMUTABLE_METADATA=false \
-node src/create-token.js --devnet --confirm --airdrop
+STATE_DIR="$STATE_DIR" \
+node src/create-token.js --local --confirm --airdrop
+
+STATE_PATH="$(find "$STATE_DIR" -maxdepth 1 -type f -name '*.json' | head -n 1)"
+if [[ -z "$STATE_PATH" ]]; then
+  echo "ERROR: deployment state file was not created under $STATE_DIR"
+  exit 1
+fi
+echo "State:     $STATE_PATH"
 
 echo
 echo "=== verifying the result on-chain ==="
-RPC_URL="$RPC_URL" node scripts/verify-local.js
+RPC_URL="$RPC_URL" node scripts/verify-deployment.js "$STATE_PATH"
 
-cp deployment.json "$LOG_DIR/smoke-$STAMP-deployment.json"
+cp "$STATE_PATH" "$LOG_DIR/smoke-$STAMP-deployment.json"
 echo "Deployment snapshot: $LOG_DIR/smoke-$STAMP-deployment.json"
 
 echo
