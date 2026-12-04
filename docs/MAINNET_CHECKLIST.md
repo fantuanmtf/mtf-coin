@@ -64,6 +64,8 @@ The CLI reads the genesis hash and refuses anything that is not mainnet when `CL
 - [ ] You have run a full devnet deployment with the same code and metadata shape.
 - [ ] You have run `npm run verify -- <devnet-state>` and it passed.
 - [ ] You have run `npm test`, `npm run check`, `npm run metadata:check`, and `npm run metadata:preflight`.
+- [ ] You have run `npm run test:security` and, against a disposable red-team mint, `npm run redteam:devnet -- --confirm`.
+- [ ] You did not run active attack transactions against the production mint or the recipient's supply.
 - [ ] You have reviewed the diff since the last known-good commit.
 
 ## 6. Execute

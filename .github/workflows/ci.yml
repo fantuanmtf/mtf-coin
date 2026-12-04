@@ -62,3 +62,5 @@ jobs:
           exit 1
       - name: Bankrun deployment smoke test
         run: npm run smoke:bankrun
+      - name: Bankrun security authority tests
+        run: npm run test:security
