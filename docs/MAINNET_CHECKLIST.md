@@ -18,18 +18,21 @@ This is a safety gate, not a marketing checklist. If any item is unchecked, do n
 - [ ] `metadataUri` is HTTPS and opens in a logged-out browser.
 - [ ] `image` is HTTPS and opens in a logged-out browser.
 - [ ] The remote JSON has the same `name`, `symbol`, `image`, and `properties.files` as `metadata/token.json`.
-- [ ] You understand that a GitHub `main` raw URL can change even if on-chain metadata is immutable.
+- [ ] `npm run metadata:preflight` passes against the live URL (this checks the canonical JSON hash, not just the raw file bytes).
+- [ ] You understand that GitHub Pages content can change even if on-chain metadata is immutable.
 - [ ] For a permanent launch, the URI is Arweave/IPFS or a commit-pinned URL.
-- [ ] You have recorded the metadata SHA-256 printed by `npm run metadata:build`.
+- [ ] You have recorded the canonical metadata SHA-256 printed by `npm run metadata:build`.
 
 Quick checks:
 
 ```bash
-curl -fsSL "$METADATA_URI" | sha256sum
+npm run metadata:build
+npm run metadata:check
+npm run metadata:preflight
 curl -fsSI "$IMAGE_URL" | head
 ```
 
-The CLI performs its own preflight, but do not rely on it alone.
+`npm run metadata:preflight` fetches the public JSON, validates its identity fields, and compares its canonical hash with the committed `metadata/token.json`. The CLI performs the same check before a real deployment, but do not rely on it alone.
 
 ## 3. Network and RPC
 
@@ -60,7 +63,7 @@ The CLI reads the genesis hash and refuses anything that is not mainnet when `CL
 - [ ] You have run `npm run dry-run` on the final config.
 - [ ] You have run a full devnet deployment with the same code and metadata shape.
 - [ ] You have run `npm run verify -- <devnet-state>` and it passed.
-- [ ] You have run `npm test`, `npm run check`, and `npm run metadata:check`.
+- [ ] You have run `npm test`, `npm run check`, `npm run metadata:check`, and `npm run metadata:preflight`.
 - [ ] You have reviewed the diff since the last known-good commit.
 
 ## 6. Execute

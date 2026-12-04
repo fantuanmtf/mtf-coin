@@ -131,6 +131,14 @@ npm run metadata:build
 
 然后提交 `metadata/token.json` 的变化。
 
+真实部署前，建议再跑一次公网预检：
+
+```bash
+npm run metadata:preflight
+```
+
+它会抓取 `metadataUri` 指向的公开 JSON，校验 name/symbol/image，并把远端文档的规范化 SHA-256 与本地 `metadata/token.json` 对比。这个命令依赖 GitHub Pages 已经完成构建，所以不放进 CI；主网前应手动跑一次。
+
 ### 部署到 devnet
 
 ```bash
@@ -181,9 +189,9 @@ npm run create:mainnet
   "decimals": 6,
   "supply": "1000000000",
   "description": "MtF Coin is a trans community meme token on Solana, made for tipping and visibility. No intrinsic value, no backing, no promises, and not a security. Fixed supply; mint and freeze authorities are revoked by default.",
-  "image": "https://raw.githubusercontent.com/fantuanmtf/mtf-coin/main/assets/logo-512.png",
+  "image": "https://fantuanmtf.github.io/mtf-coin/assets/logo-512.png",
   "externalUrl": "https://github.com/fantuanmtf/mtf-coin",
-  "metadataUri": "https://raw.githubusercontent.com/fantuanmtf/mtf-coin/main/metadata/token.json"
+  "metadataUri": "https://fantuanmtf.github.io/mtf-coin/metadata/token.json"
 }
 ```
 
@@ -203,6 +211,7 @@ npm run create:mainnet
 ```bash
 npm run metadata:build
 npm run metadata:check
+npm run metadata:preflight  # 需要公网 metadata 已更新
 ```
 
 ### `.env`：部署参数
@@ -270,12 +279,12 @@ Logo 是原创的 🍥 鱼板内旋结构：深色圆角方形底、跨性别旗
   "name": "MtF Coin",
   "symbol": "MTF",
   "description": "...",
-  "image": "https://raw.githubusercontent.com/.../assets/logo-512.png",
+  "image": "https://fantuanmtf.github.io/mtf-coin/assets/logo-512.png",
   "external_url": "https://github.com/fantuanmtf/mtf-coin",
   "properties": {
     "files": [
       {
-        "uri": "https://raw.githubusercontent.com/.../assets/logo-512.png",
+        "uri": "https://fantuanmtf.github.io/mtf-coin/assets/logo-512.png",
         "type": "image/png"
       }
     ],
@@ -292,19 +301,26 @@ Logo 是原创的 🍥 鱼板内旋结构：深色圆角方形底、跨性别旗
 4. 检查 name/symbol/image/properties 与本地一致；
 5. 不一致就拒绝部署。
 
-### 托管方式的现实限制
+### 托管方式：GitHub Pages
 
-默认使用 GitHub raw URL，因为：
+默认使用 GitHub Pages，从 `main` 根目录发布：
+
+- metadata：<https://fantuanmtf.github.io/mtf-coin/metadata/token.json>
+- image：<https://fantuanmtf.github.io/mtf-coin/assets/logo-512.png>
+
+这样做是因为：
 
 - 免费、公开、无需额外账号；
-- 仓库是 public，钱包可以直接访问；
-- 修改 metadata 后重新提交即可。
+- `.nojekyll` 已加入，Pages 按原样提供 JSON/PNG；
+- 比 `raw.githubusercontent.com` 在部分网络更稳定。本项目开发网络访问 raw 会被重置，Pages 可以正常返回 200。
 
-但要注意：**GitHub 的 `main` 分支内容不是永久不可变的。** 即使链上 metadata 设为 immutable，URI 指向的 JSON 仍然可以被仓库维护者修改。对主网项目，更稳妥的做法是：
+启用或重建 Pages：仓库 Settings → Pages → Build and deployment → Deploy from a branch → `main` / `/ (root)`。如果 fork 或改名，Pages URL 会变化，必须同步修改 `token.config.json` 的 `image` 和 `metadataUri`，运行 `npm run metadata:build`，并重新启用 Pages。
+
+但要注意：**GitHub Pages 的 `main` 内容不是永久不可变的。** 即使链上 metadata 设为 immutable，URI 指向的 JSON 仍然可以被仓库维护者修改。对主网项目，更稳妥的做法是：
 
 - 使用 Arweave / IPFS 的永久 URI；或
-- 使用 **commit-pinned** raw URL（包含 commit hash），部署后不再改；或
-- 使用自己的 HTTPS 静态托管，并把内容哈希写进发布记录。
+- 使用自己的 HTTPS 静态托管，并把内容哈希写进发布记录；或
+- 如果坚持用 git 托管，使用 commit-pinned URL，并自行验证目标网络可达（`raw.githubusercontent.com` 在部分网络不可用）。
 
 仓库默认配置适合 devnet 和早期测试；主网发布前请按 [docs/MAINNET_CHECKLIST.md](docs/MAINNET_CHECKLIST.md) 选择最终托管方式。
 
@@ -369,9 +385,9 @@ node src/create-token.js --resume deployments/devnet-20261204-120000-abc123.json
     "symbol": "MTF",
     "decimals": 6,
     "supply": "1000000000",
-    "metadataUri": "https://raw.githubusercontent.com/.../metadata/token.json",
+    "metadataUri": "https://fantuanmtf.github.io/mtf-coin/metadata/token.json",
     "metadataSha256": "...",
-    "image": "https://raw.githubusercontent.com/.../assets/logo-512.png"
+    "image": "https://fantuanmtf.github.io/mtf-coin/assets/logo-512.png"
   },
   "expectedAuthorities": {
     "mint": null,
@@ -537,7 +553,7 @@ npm run package
 ### 已知边界
 
 - **RPC 是信任边界**：恶意 RPC 可以返回错误数据。使用可信 RPC，并在验证时换一个 RPC 复核。
-- **GitHub raw 内容可变**：见“托管方式的现实限制”。
+- **GitHub Pages 内容可变**：见“托管方式的现实限制”。
 - **Metadata immutable 不等于内容 immutable**：链上只冻结 URI。
 - **依赖审计**：当前 `npm audit` 会报告 `@solana/web3.js` v1 依赖链里的 `bigint-buffer` 等问题（3 high / 12 moderate）。不要盲目运行 `npm audit fix`，它建议把 `@solana/spl-token` 降到 `0.1.8`，那会破坏兼容性。迁移到 web3.js v3 / `@solana/kit` 是后续独立任务。
 - **本地 smoke 需要 Linux x86_64 validator**：CI 会跑单元/集成测试和独立的 bankrun job；真实 `solana-test-validator` smoke 是开发者机器上的额外检查。
