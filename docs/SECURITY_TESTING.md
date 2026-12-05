@@ -41,7 +41,8 @@ npm test
 The suite covers configuration limits, metadata hashing and preflight,
 genesis-hash network checks, atomic state writes, append-only state files,
 RPC redaction, deployment resume/idempotency, authority transfers, supply
-checks, and independent verification.
+checks, mint-more amount/cap parsing and audit redaction, and independent
+verification.
 
 ## 2. Bankrun authority suite
 
@@ -69,6 +70,28 @@ an in-process validator with the real Metaplex program. It covers:
 The suite skips itself when `.local/mpl_token_metadata.so` is missing. CI's
 `bankrun` job fetches the program and runs both `smoke:bankrun` and
 `test:security`.
+
+## 2b. Bankrun mint-more suite
+
+```bash
+npm run fetch:mpl
+npm run test:mint-more
+```
+
+`test:mint-more` uses the same in-process validator and a real SPL mint whose
+mint authority is a keypair. It covers:
+
+- a positive `mintTo` that creates the destination ATA and verifies the exact
+  supply delta and recipient balance;
+- a read-only preflight that sends nothing and creates no ATA;
+- an unauthorized on-chain `mintTo` that fails and leaves supply unchanged;
+- the tool refusing a keypair that is not the mint authority;
+- the optional max-supply cap, including the exact boundary;
+- a decimals mismatch;
+- a revoked mint authority.
+
+The suite skips itself when `.local/mpl_token_metadata.so` is missing. CI's
+`bankrun` job runs it after `test:security`.
 
 ## 3. DevNet red-team
 

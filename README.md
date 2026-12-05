@@ -24,6 +24,7 @@ MtF Coin 是一个面向跨性别社区、用于 meme 打赏和可见性的 Sola
 - [部署流程](#部署流程)
 - [部署状态与恢复](#部署状态与恢复)
 - [独立验证](#独立验证)
+- [后续增发（mint-more）](#后续增发mint-more)
 - [本地测试](#本地测试)
 - [主网前检查](#主网前检查)
 - [安全模型](#安全模型)
@@ -239,8 +240,10 @@ npm run dry-run
 npm run create:devnet
 npm run create:mainnet
 npm run verify -- <state.json>
+npm run mint:more -- --state <state.json> --to <wallet> --amount <uiAmount> --confirm
 
 node src/create-token.js [flags]
+node scripts/mint-more.js [flags]
 
   --dry-run              只打印计划，不发送交易
   --confirm              执行真实部署
@@ -451,6 +454,98 @@ npm run verify -- deployments/devnet-20261204-120000-abc123.json
 RPC_URL=https://your-rpc.example npm run verify -- deployments/mainnet-beta-....json
 ```
 
+## 后续增发（mint-more）
+
+只有在部署时**保留**了 mint authority，才能后续增发。仓库默认 `REVOKE_MINT_AUTHORITY=true`；如果你在部署前明确设置了 `REVOKE_MINT_AUTHORITY=false`，mint authority 会保留给 recipient（或你指定的 authority）。一旦撤销，任何工具都无法再增发。
+
+`mint-more` 是独立于部署流程的受控增发工具，不会重跑部署、不会创建新 mint，也不会覆盖部署状态。它只支持单个 keypair 作为 mint authority；multisig / 硬件钱包需要单独的签名流程。
+
+### 先做只读预检
+
+不带 `--confirm` 时只读取链上数据并打印计划，不创建 ATA，也不发送交易：
+
+```bash
+npm run mint:more -- \
+  --state deployments/devnet-20261204-120000-abc123.json \
+  --to <recipient-wallet> \
+  --amount 250000 \
+  --keypair ./authority.json
+```
+
+也可以直接指定 mint：
+
+```bash
+npm run mint:more -- \
+  --mint <mint-pubkey> \
+  --to <recipient-wallet> \
+  --amount 250000 \
+  --keypair ./authority.json \
+  --devnet
+```
+
+### 确认后发送
+
+```bash
+npm run mint:more -- \
+  --state deployments/devnet-20261204-120000-abc123.json \
+  --to <recipient-wallet> \
+  --amount 100000 \
+  --keypair ./authority.json \
+  --max-supply 1100000000 \
+  --confirm
+```
+
+主网必须同时满足：
+
+- `--mainnet`（或状态文件记录的 cluster 是 mainnet-beta）；
+- `--confirm`；
+- 环境变量 `I_MEAN_MAINNET=yes`；
+- RPC 返回的 genesis hash 确实是 mainnet；
+- authority keypair 与链上 mint authority 完全一致。
+
+示例：
+
+```bash
+I_MEAN_MAINNET=yes RPC_URL=https://your-mainnet-rpc.example \
+  npm run mint:more -- \
+  --mint <mint-pubkey> \
+  --to <recipient-wallet> \
+  --amount 100000 \
+  --keypair ./authority.json \
+  --mainnet \
+  --max-supply 1100000000 \
+  --confirm
+```
+
+### 参数
+
+| 参数 | 说明 |
+|---|---|
+| `--state <path>` | 完整的部署状态；从中读取 mint、cluster、decimals，要求 `status=complete` |
+| `--mint <pubkey>` | 直接指定 mint；与 `--state` 二选一 |
+| `--to <pubkey>` | 接收钱包；其 ATA 不存在时自动创建 |
+| `--amount <uiAmount>` | 人类可读数量，例如 `250000`、`250.5`；按链上 decimals 精确换算为 raw `u64` |
+| `--max-supply <uiAmount>` | 可选总供应上限；`current supply + amount` 不得超过它 |
+| `--keypair <path>` | mint authority keypair；同时支付手续费和 ATA rent；真实发送要求文件权限 `0600`，并确保有小额 SOL |
+| `--rpc <url>` | RPC 端点；自定义 URL 不会出现在日志或审计文件中 |
+| `--decimals <n>` | 可选预期 decimals；与链上不一致时拒绝 |
+| `--devnet` / `--mainnet` / `--testnet` / `--local` | 选择集群；与状态文件冲突时拒绝 |
+| `--confirm` | 真正创建 ATA 并发送 `mintTo`；省略时只做只读预检 |
+
+### 安全检查
+
+1. 读取 `--state` 或 `--mint`，要求状态完整（若使用状态文件）。
+2. 校验 RPC 传输安全（HTTPS，或 loopback local），再读取 genesis hash 并调用 `assertExpectedNetwork`。
+3. 主网发送额外要求 `I_MEAN_MAINNET=yes` 和 `--confirm`。
+4. 读取 mint，要求 loaded keypair 等于链上 mint authority；已撤销时直接拒绝。
+5. 校验 decimals（来自状态或 `--decimals`），拒绝 `<= 0`、超过 decimals 精度、超过 `u64` 的金额。
+6. 可选 cap 检查：`current supply + amount <= maxSupply`；同时防止 supply 溢出 `u64`。
+7. 只有 `--confirm` 才创建目标 ATA 并发送 `mintTo`。
+8. 发送后重新读取 mint 和 ATA，验证 supply delta 与目标余额；不一致就报错。
+9. 成功（或发送后验证失败）会写审计日志 `logs/mint-more-<timestamp>.json`，文件权限 `0600`，包含 mint、authority、recipient、amount、before/after supply、tx、cluster；不包含私钥，自定义 RPC 只记录 `custom: true`。
+
+建议每次增发都使用 `--max-supply`，并在增发后用第二个 RPC 或 explorer 独立核对 supply 和 recipient 余额。
+
 ## 本地测试
 
 ### 单元 + 集成测试
@@ -467,6 +562,7 @@ npm test
 - 状态文件原子写入、拒绝覆盖、RPC 脱敏；
 - 部署引擎的完整流程、失败恢复、幂等、权限转移、供应量校验；
 - 独立验证；
+- mint-more 参数/金额/cap 解析、审计日志脱敏、bankrun 增发与权限/精度/cap 拒绝；
 - bankrun 集成（如果 `.local/mpl_token_metadata.so` 存在）。
 
 ### Bankrun（进程内，最快）
@@ -474,11 +570,15 @@ npm test
 ```bash
 npm run fetch:mpl
 npm run smoke:bankrun
+npm run test:security
+npm run test:mint-more
 ```
 
 `fetch:mpl` 会从主网 RPC 拉取 Metaplex Token Metadata 程序到 `.local/`。这个目录被 gitignore。
 
 如果只运行 `npm test` 而没有 `.so`，bankrun 测试会显示 skipped，不会假装通过。
+
+`test:mint-more` 覆盖保留 mint authority 的正向增发、目标 ATA 创建、只读预检、未授权/撤销 authority、decimals 不匹配和 max-supply cap。
 
 ### 安全红队测试
 
@@ -599,6 +699,7 @@ npm run package
 │   ├── build-metadata.js
 │   ├── fetch-mpl-program.js
 │   ├── get-solana-release.sh
+│   ├── mint-more.js             # 受控增发 CLI
 │   ├── package.sh
 │   ├── smoke-bankrun.js
 │   ├── smoke-local.sh
@@ -613,6 +714,7 @@ npm run package
 │   ├── keygen.js
 │   ├── metadata.js              # metadata 构建/校验/预检
 │   ├── metaplex.js              # 共享 Metaplex 指令构建
+│   ├── mint-more.js             # 增发校验、执行与审计
 │   ├── network.js               # genesis hash / 网络门
 │   ├── state.js                 # 原子状态文件 + RPC 脱敏
 │   ├── verify.js

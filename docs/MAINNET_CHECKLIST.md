@@ -122,3 +122,32 @@ For a second opinion, run verification again with a different `RPC_URL`.
 - [ ] Monitor the mint account for unexpected authority changes.
 - [ ] Keep the deployment keypair only as long as needed; rotate or retire it.
 - [ ] Document how holders can verify the mint address independently.
+
+## 10. Optional: later inflation with `mint-more`
+
+This section only applies if you deliberately retained the mint authority (`REVOKE_MINT_AUTHORITY=false`). A revoked mint authority can never be restored.
+
+- [ ] You have written down the total-supply policy before launch; “we can mint later” is not a policy.
+- [ ] The authority keypair is stored separately from the deployment payer, with mode `0600`.
+- [ ] The authority keypair is not a multisig or hardware wallet unless you have a separate signing workflow; `mint-more` expects a single keypair.
+- [ ] You have announced the inflation amount, recipient, and total-supply cap through an official channel before sending.
+- [ ] You have run `npm run mint:more -- ...` without `--confirm` and reviewed the printed before/after supply and destination ATA.
+- [ ] The on-chain mint authority equals the loaded authority pubkey, and the mint decimals match the deployment state.
+- [ ] `--max-supply` is set to a value you are willing to defend publicly.
+- [ ] For mainnet, `I_MEAN_MAINNET=yes` is set only for this run, and `--confirm` is intentional.
+- [ ] After sending, you re-read supply and recipient balance with a second RPC or explorer.
+- [ ] You saved `logs/mint-more-<timestamp>.json`, the transaction signature, and the new supply in the project archive.
+- [ ] You did not publish the authority keypair, RPC API key, or a raw custom RPC URL.
+
+Example preflight:
+
+```bash
+npm run mint:more -- \
+  --state deployments/mainnet-beta-....json \
+  --to <recipient-wallet> \
+  --amount 100000 \
+  --keypair ./authority.json \
+  --max-supply 1100000000
+```
+
+Only add `--confirm` (and `I_MEAN_MAINNET=yes`) after the plan is approved.

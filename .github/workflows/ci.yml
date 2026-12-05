@@ -64,3 +64,5 @@ jobs:
         run: npm run smoke:bankrun
       - name: Bankrun security authority tests
         run: npm run test:security
+      - name: Bankrun mint-more tests
+        run: npm run test:mint-more

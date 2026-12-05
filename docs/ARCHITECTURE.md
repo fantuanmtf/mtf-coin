@@ -15,6 +15,14 @@ token.config.json ──► config.js ──► create-token.js
 
 `create-token.js` is the orchestration entry point. It does not contain the deployment steps; those live in `deploy/engine.js`.
 
+A separate flow handles later inflation when the mint authority was retained:
+
+```text
+deployments/<id>.json ──► mint-more.js ──► deploy/web3-chain.js
+        or --mint              │
+                               └─ logs/mint-more-<timestamp>.json
+```
+
 ## Modules
 
 ### `src/config.js`
@@ -56,6 +64,25 @@ Deployment state persistence:
 - `createStateStore` with `create`, `save`, `load`.
 
 Files are created with `wx`, mode `0600`; directories `0700`; saves are atomic (temp + fsync + rename); paths are constrained to the state directory. Custom RPC URLs are never written.
+
+### `src/mint-more.js`
+
+Guarded inflation for a retained mint authority:
+
+- parse `--state`/`--mint`, `--to`, `--amount`, `--max-supply`, keypair, RPC,
+  cluster, decimals, and `--confirm`;
+- load a complete deployment state and reuse its mint, cluster, and decimals;
+- exact UI-to-raw `u64` conversion with zero, precision, and overflow checks;
+- mint-authority, decimals, and optional total-supply cap checks;
+- create the destination ATA and send `mintTo` through the chain adapter;
+- verify the observed supply delta and recipient balance after sending;
+- build and write a redacted, mode-`0600` audit record under `logs/`.
+
+`prepareMintMore` is read-only and runs even without `--confirm`;
+`executeMintMore` is the only function that creates an ATA or sends a
+transaction. Both use the existing `getMint`, `getTokenAccount`,
+`getOrCreateTokenAccount`, and `mintTo` chain interface, so bankrun tests
+exercise the same orchestration as the real web3 adapter.
 
 ### `src/metaplex.js`
 

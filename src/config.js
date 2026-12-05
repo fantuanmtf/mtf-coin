@@ -150,7 +150,7 @@ export function parseArgs(argv = process.argv) {
   return args;
 }
 
-function expandHome(value) {
+export function expandHome(value) {
   if (value === '~') {
     return os.homedir();
   }
