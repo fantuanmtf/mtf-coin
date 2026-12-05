@@ -14,7 +14,6 @@ import {
   createInitializeMint2Instruction,
   createMintToInstruction,
   createSetAuthorityInstruction,
-  getAssociatedTokenAddressSync,
 } from '@solana/spl-token';
 import { base58 } from '@metaplex-foundation/umi';
 import { getMetadataAccountDataSerializer } from '@metaplex-foundation/mpl-token-metadata';
@@ -23,6 +22,7 @@ import {
   METAPLEX_PROGRAM_ID,
   buildMetadataInstructions,
 } from '../metaplex.js';
+import { deriveAssociatedTokenAddress } from '../token-accounts.js';
 
 function addressOrNull(value) {
   return value ? value.toString() : null;
@@ -174,7 +174,7 @@ export function createBankrunChain({
     async getOrCreateTokenAccount({ mint, owner }) {
       const mintKey = new PublicKey(mint);
       const ownerKey = new PublicKey(owner);
-      const tokenAccount = getAssociatedTokenAddressSync(mintKey, ownerKey);
+      const tokenAccount = deriveAssociatedTokenAddress({ mint, owner });
       const existing = await getTokenAccountInfo({
         tokenAccount: tokenAccount.toBase58(),
       });

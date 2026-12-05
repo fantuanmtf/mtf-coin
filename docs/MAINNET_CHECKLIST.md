@@ -122,3 +122,108 @@ For a second opinion, run verification again with a different `RPC_URL`.
 - [ ] Monitor the mint account for unexpected authority changes.
 - [ ] Keep the deployment keypair only as long as needed; rotate or retire it.
 - [ ] Document how holders can verify the mint address independently.
+
+## 10. Optional: later inflation with `mint-more`
+
+This section only applies if you deliberately retained the mint authority (`REVOKE_MINT_AUTHORITY=false`). A revoked mint authority can never be restored.
+
+- [ ] You have written down the total-supply policy before launch; “we can mint later” is not a policy.
+- [ ] The authority keypair is stored separately from the deployment payer, with mode `0600`.
+- [ ] The authority is a **single keypair**, not a Squads vault or hardware wallet; `mint-more` refuses anything else. For a Squads v4 vault authority, use section 11 instead. Hardware wallets still need an external signing workflow.
+- [ ] You have announced the inflation amount, recipient, and total-supply cap through an official channel before sending.
+- [ ] You have run `npm run mint:more -- ...` without `--confirm` and reviewed the printed before/after supply and destination ATA.
+- [ ] The on-chain mint authority equals the loaded authority pubkey, and the mint decimals match the deployment state.
+- [ ] `--max-supply` is set to a value you are willing to defend publicly.
+- [ ] For mainnet, `I_MEAN_MAINNET=yes` is set only for this run, and `--confirm` is intentional.
+- [ ] After sending, you re-read supply and recipient balance with a second RPC or explorer.
+- [ ] You saved `logs/mint-more-<timestamp>.json`, the transaction signature, and the new supply in the project archive.
+- [ ] You did not publish the authority keypair, RPC API key, or a raw custom RPC URL.
+
+Example preflight:
+
+```bash
+npm run mint:more -- \
+  --state deployments/mainnet-beta-....json \
+  --to <recipient-wallet> \
+  --amount 100000 \
+  --keypair ./authority.json \
+  --max-supply 1100000000
+```
+
+Only add `--confirm` (and `I_MEAN_MAINNET=yes`) after the plan is approved.
+
+## 11. Optional: Squads v4 multisig inflation with `squads-mint`
+
+Use this path when the mint authority is a Squads v4 vault PDA. It is the only supported way to inflate from a multisig; `mint-more` is single-key only. A revoked mint authority can never be restored.
+
+### Before the proposal
+
+- [ ] You have written and published the total-supply policy, the inflation amount, the recipient, and the max supply.
+- [ ] The mint authority is the Squads vault PDA, and the multisig members/threshold are what you expect.
+- [ ] The recipient wallet is correct; you have checked it character-by-character or by QR code.
+- [ ] The destination ATA either exists or its creation by `propose` is explicitly approved.
+- [ ] Member keypairs are separate, mode `0600`, and not stored in the repository or a chat.
+- [ ] The payer has at least `0.02 SOL` for proposal and ATA rent plus fees.
+- [ ] You have run `npm run squads:mint -- status ...` and reviewed the multisig, vault, mint, supply, and next transaction index.
+- [ ] You have run `propose` without `--confirm`, and reviewed the mint, destination ATA, amount, supply before/after, and max supply.
+- [ ] The proposal is reviewed by the required humans; each member independently checks the proposal before approving.
+- [ ] For mainnet, `I_MEAN_MAINNET=yes` is set only for the run and the RPC genesis hash is mainnet.
+- [ ] You have saved the audit log, transaction signature, proposal PDA, and transaction index.
+
+### Proposal and approvals
+
+```bash
+# 1. Read-only preflight.
+npm run squads:mint -- propose \
+  --multisig <multisig-pda> \
+  --mint <mint> \
+  --to <recipient-wallet> \
+  --amount 100000 \
+  --max-supply 1100000000 \
+  --keypair ./member-a.json \
+  --payer ./payer.json \
+  --mainnet
+
+# 2. Review, then add --confirm (and I_MEAN_MAINNET=yes) to send.
+I_MEAN_MAINNET=yes RPC_URL=https://your-mainnet-rpc.example \
+  npm run squads:mint -- propose \
+  --multisig <multisig-pda> \
+  --mint <mint> \
+  --to <recipient-wallet> \
+  --amount 100000 \
+  --max-supply 1100000000 \
+  --keypair ./member-a.json \
+  --payer ./payer.json \
+  --mainnet \
+  --confirm
+
+# 3. Each member approves independently.
+I_MEAN_MAINNET=yes RPC_URL=https://your-mainnet-rpc.example \
+  npm run squads:mint -- approve \
+  --multisig <multisig-pda> \
+  --transaction-index <n> \
+  --keypair ./member-a.json \
+  --payer ./payer.json \
+  --mainnet \
+  --confirm
+```
+
+### Execution and verification
+
+- [ ] The proposal status is `Approved`; the approvals are the members you expect.
+- [ ] You have decoded the proposal with `status --transaction-index <n>` and confirmed exactly one SPL `mintTo` from the vault to the intended ATA for the intended amount.
+- [ ] There is no address lookup table in the vault transaction.
+- [ ] You have run `execute` and it reported the exact supply delta and destination balance delta.
+- [ ] The mint authority is still the vault; freeze authority and decimals are unchanged.
+- [ ] You verified the new supply with a second RPC or explorer before announcing it.
+- [ ] You saved the `logs/squads-mint-<timestamp>.json` audit record and all signatures.
+- [ ] You did not publish any private key, RPC API key, or raw custom RPC URL.
+
+After a deliberate inflation, verify with the relaxed supply policy:
+
+```bash
+RPC_URL=https://your-mainnet-rpc.example \
+  npm run verify -- deployments/mainnet-beta-....json --expected-supply 1100000
+```
+
+`--allow-supply-increase` is acceptable only when you intentionally do not want to pin the exact final total. Both modes still check authorities, owner, decimals, metadata, and recorded transactions.

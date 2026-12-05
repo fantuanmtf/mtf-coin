@@ -35,17 +35,21 @@
     "dry-run": "node src/create-token.js --dry-run",
     "create:devnet": "node src/create-token.js --devnet --confirm",
     "create:mainnet": "node src/create-token.js --mainnet --confirm",
+    "mint:more": "node scripts/mint-more.js",
     "get:solana": "bash scripts/get-solana-release.sh",
     "fetch:mpl": "node scripts/fetch-mpl-program.js",
     "smoke:local": "bash scripts/smoke-local.sh",
     "smoke:bankrun": "node scripts/smoke-bankrun.js",
     "test:security": "node --test test/integration/security-authorities.test.js",
+    "test:mint-more": "node --test test/integration/mint-more.test.js",
     "redteam:devnet": "node scripts/redteam-devnet.js",
     "verify": "node scripts/verify-deployment.js",
     "verify:local": "node scripts/verify-deployment.js",
     "check": "node scripts/check-syntax.js",
     "ci": "npm run metadata:check && npm run check && npm test",
-    "package": "bash scripts/package.sh"
+    "package": "bash scripts/package.sh",
+    "squads:mint": "node scripts/squads-mint.js",
+    "test:squads": "node --test test/unit/squads-mint.test.js"
   },
   "dependencies": {
     "@metaplex-foundation/mpl-token-metadata": "^4.0.0",
@@ -53,6 +57,7 @@
     "@metaplex-foundation/umi-bundle-defaults": "^1.6.0",
     "@solana/spl-token": "^0.4.15",
     "@solana/web3.js": "^1.99.0",
+    "@sqds/multisig": "2.1.4",
     "dotenv": "^18.0.10"
   },
   "devDependencies": {

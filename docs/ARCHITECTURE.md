@@ -11,9 +11,24 @@ token.config.json ──► config.js ──► create-token.js
                          ├─ state.js      ├─ deploy/engine.js
                          └─ verify.js     ├─ deploy/web3-chain.js
                                           └─ deployments/<id>.json
+
+Squads v4 multisig ──► scripts/squads-mint.js ──► src/squads-mint.js
+                                │                       │
+                                │                       ├─ @sqds/multisig
+                                │                       ├─ token-accounts.js
+                                │                       └─ logs/squads-mint-*.json
+                                └─ HTTP polling RPC (no WebSocket)
 ```
 
 `create-token.js` is the orchestration entry point. It does not contain the deployment steps; those live in `deploy/engine.js`.
+
+A separate flow handles later inflation when the mint authority was retained:
+
+```text
+deployments/<id>.json ──► mint-more.js ──► deploy/web3-chain.js
+        or --mint              │
+                               └─ logs/mint-more-<timestamp>.json
+```
 
 ## Modules
 
@@ -57,6 +72,54 @@ Deployment state persistence:
 
 Files are created with `wx`, mode `0600`; directories `0700`; saves are atomic (temp + fsync + rename); paths are constrained to the state directory. Custom RPC URLs are never written.
 
+### `src/token-accounts.js`
+
+Derives the canonical associated token account with
+`allowOwnerOffCurve: true`. Both the real and bankrun chain adapters use it, so
+a Squads vault PDA, program PDA, or other off-curve owner can hold an ATA; the
+default SPL helper would throw `TokenOwnerOffCurveError` before the account
+could be derived.
+
+### `src/mint-more.js`
+
+Guarded inflation for a retained single-key mint authority:
+
+- parse `--state`/`--mint`, `--to`, `--amount`, `--max-supply`, keypair, RPC,
+  cluster, decimals, and `--confirm`;
+- load a complete deployment state and reuse its mint, cluster, and decimals;
+- exact UI-to-raw `u64` conversion with zero, precision, and overflow checks;
+- mint-authority, decimals, and optional total-supply cap checks;
+- create the destination ATA and send `mintTo` through the chain adapter;
+- verify the observed supply delta and recipient balance after sending;
+- build and write a redacted, mode-`0600` audit record under `logs/`.
+
+`prepareMintMore` is read-only and runs even without `--confirm`;
+`executeMintMore` is the only function that creates an ATA or sends a
+transaction. Both use the existing `getMint`, `getTokenAccount`,
+`getOrCreateTokenAccount`, and `mintTo` chain interface, so bankrun tests
+exercise the same orchestration as the real web3 adapter.
+
+### `src/squads-mint.js`
+
+Squads v4 multisig inflation for a vault-owned mint authority:
+
+- parse `status`, `propose`, `approve`, and `execute`;
+- verify the multisig account owner is the Squads v4 program;
+- derive the vault PDA and require it to equal the on-chain mint authority;
+- build a `mintTo` vault transaction and proposal, creating the recipient ATA in
+  the same transaction when needed;
+- decode the on-chain vault transaction instead of trusting command-line
+  mint/amount values for approve and execute;
+- reject non-members, duplicate approvals, unapproved executions, expired or
+  mismatched proposals, and address lookup tables;
+- send with HTTP polling, re-read supply and destination balances, and require
+  exact deltas;
+- write redacted mode-`0600` audit records under `logs/`.
+
+The CLI is deliberately explicit: `propose` is a read-only preflight without
+`--confirm`; `approve` and `execute` always require `--confirm`. Mainnet sends
+also require `I_MEAN_MAINNET=yes` and the genesis hash gate.
+
 ### `src/metaplex.js`
 
 Builds the Metaplex `createMetadataAccountV3` instructions with Umi, then converts them to web3.js `TransactionInstruction`s with `toWeb3Instruction`. Both the real chain adapter and bankrun use this builder, so the metadata instruction cannot drift between tests and production.
@@ -94,7 +157,7 @@ setFreezeAuthority({ mint, currentAuthority, newAuthority })
 
 ### `src/deploy/web3-chain.js`
 
-Real Solana implementation using `Connection`, SPL Token helpers, and Umi for metadata reads. It confirms every transaction and asserts authority transitions before signing.
+Real Solana implementation using `Connection`, SPL Token helpers, and Umi for metadata reads. It confirms every transaction and asserts authority transitions before signing. Token-account derivation goes through `src/token-accounts.js`, so off-curve owners (including Squads vault PDAs) are supported.
 
 ### `src/deploy/bankrun-chain.js`
 
@@ -103,6 +166,18 @@ In-process `solana-bankrun` implementation of the same interface. It is what mak
 ### `src/verify.js` and `src/verify-deployment.js`
 
 `src/verify.js` reconstructs a read-only verification config from a state file, handling redacted RPC URLs. `src/verify-deployment.js` loads the state, checks genesis, re-reads on-chain accounts, and checks every recorded transaction.
+
+`verifyState` supports three supply policies:
+
+- default: mint supply and the recorded ATA balance equal the deployment state;
+- `allowSupplyIncrease`: mint supply is at least the deployment state, the ATA
+  balance does not exceed total supply, and authorities/owner/decimals/metadata
+  are still checked;
+- `expectedSupplyRaw`: mint supply equals an explicit post-inflation total that
+  must be at least the deployment state supply.
+
+The deployment engine itself always uses the exact policy during deployment.
+Only the independent verify CLI exposes the relaxed modes.
 
 ### `src/create-token.js`
 
@@ -154,7 +229,9 @@ No private key material is ever written.
 - A deployment ID is unique and never overwritten.
 - A resume must match cluster, payer, recipient, update authority, metadata mutability, and token identity exactly.
 - A mint is created once; `pendingMint` is persisted before sending.
-- Mint supply must equal `supply × 10^decimals` exactly.
+- Deployment completion and default verification require mint supply to equal
+  `supply × 10^decimals` exactly. Independent verification can opt into an
+  explicit post-inflation policy without weakening the deployment engine.
 - Mint/freeze authorities must equal the state's expected values.
 - The ATA owner must be the recipient.
 - Metadata name/symbol/URI must match the config.
@@ -164,7 +241,12 @@ No private key material is ever written.
 
 - Unit tests for every pure module.
 - Fake chain for engine state-machine tests (failure, resume, idempotency, mismatch).
-- Bankrun integration for real instruction encoding and account decoding.
+- Bankrun integration for real instruction encoding and account decoding,
+  including off-curve PDA owners and post-inflation verification.
+- Unit tests for Squads argument parsing, vault/member/authority checks,
+  proposal instruction decoding, and audit redaction.
+- A manual DevNet smoke of the full propose/approve/execute flow against a
+  disposable test mint and the project's 2-of-3 multisig.
 - Local validator smoke for the real `Connection` adapter and CLI.
 - Repo-asset integration for token config ↔ metadata ↔ logo consistency.
 
@@ -175,4 +257,5 @@ No private key material is ever written.
 - Liquidity/market-making.
 - Token pricing or trading.
 - Storing private keys in state.
-- Multi-signature or hardware-wallet orchestration (future work, not a launch blocker for a small community token).
+- Hardware-wallet signing (Squads v4 multisig inflation is supported through
+  the dedicated `squads:mint` CLI).

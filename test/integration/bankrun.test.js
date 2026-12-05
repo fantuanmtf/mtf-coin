@@ -118,3 +118,107 @@ test(
     assert.equal(raw.includes(payer.secretKey.toString()), false);
   },
 );
+
+test(
+  'bankrun verify accepts a deliberate post-deployment inflation',
+  { skip: hasProgram ? false : 'run npm run fetch:mpl first' },
+  async (t) => {
+    const { start } = await import('solana-bankrun');
+    const context = await start(
+      [{ name: 'mpl_token_metadata', programId: PROGRAM_ID }],
+      [],
+    );
+    const client = context.banksClient;
+    const payer = context.payer;
+    const recipient = Keypair.generate();
+    const extraRecipient = Keypair.generate();
+    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mtf-bankrun-inflation-'));
+    t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }));
+
+    const config = {
+      cluster: 'local',
+      rpcUrl: 'http://127.0.0.1:8899',
+      payer: payer.publicKey.toBase58(),
+      recipient: recipient.publicKey.toBase58(),
+      updateAuthority: recipient.publicKey.toBase58(),
+      keypair: payer,
+      decimals: 6,
+      supply: '1000',
+      metadataUri: 'https://example.com/mtf-inflation.json',
+      revokeMintAuthority: false,
+      revokeFreezeAuthority: true,
+      immutableMetadata: false,
+      token: {
+        name: 'MtF Coin Inflation',
+        symbol: 'MTFI',
+        image: 'https://example.com/mtf-inflation.png',
+      },
+    };
+
+    const store = createStateStore({
+      stateDir,
+      now: () => new Date('2026-12-05T00:00:00.000Z'),
+    });
+    const chain = createBankrunChain({ client, payer, context });
+    const { state } = await deployToken({
+      config,
+      chain,
+      store,
+      metadataSha256: metadataSha256(),
+      deploymentId: 'bankrun-inflation',
+      logger: { info() {} },
+    });
+
+    const destination = await chain.getOrCreateTokenAccount({
+      mint: state.mint,
+      owner: extraRecipient.publicKey.toBase58(),
+      payer,
+    });
+    await chain.mintTo({
+      mint: state.mint,
+      tokenAccount: destination.tokenAccount,
+      authority: recipient,
+      amount: 1_000_000n,
+    });
+
+    const mint = await chain.getMint({ mint: state.mint });
+    assert.equal(mint.supply, 1_001_000_000n);
+    assert.equal(mint.mintAuthority, recipient.publicKey.toBase58());
+    assert.equal(
+      (await chain.getTokenAccount({ tokenAccount: state.tokenAccount })).amount,
+      1_000_000_000n,
+    );
+    assert.equal(
+      (await chain.getTokenAccount({ tokenAccount: destination.tokenAccount }))
+        .amount,
+      1_000_000n,
+    );
+
+    await assert.rejects(
+      verifyState({ config, chain, state }),
+      /mint supply mismatch/i,
+    );
+    assert.equal(
+      await verifyState({ config, chain, state, allowSupplyIncrease: true }),
+      true,
+    );
+    assert.equal(
+      await verifyState({
+        config,
+        chain,
+        state,
+        expectedSupplyRaw: 1_001_000_000n,
+      }),
+      true,
+    );
+    await assert.rejects(
+      verifyState({
+        config,
+        chain,
+        state,
+        expectedSupplyRaw: 1_002_000_000n,
+      }),
+      /mint supply mismatch/i,
+    );
+  },
+);

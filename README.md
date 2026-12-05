@@ -24,6 +24,8 @@ MtF Coin 是一个面向跨性别社区、用于 meme 打赏和可见性的 Sola
 - [部署流程](#部署流程)
 - [部署状态与恢复](#部署状态与恢复)
 - [独立验证](#独立验证)
+- [后续增发（mint-more）](#后续增发mint-more)
+- [Squads 多签增发（squads-mint）](#squads-多签增发squads-mint)
 - [本地测试](#本地测试)
 - [主网前检查](#主网前检查)
 - [安全模型](#安全模型)
@@ -238,9 +240,13 @@ npm run metadata:preflight  # 需要公网 metadata 已更新
 npm run dry-run
 npm run create:devnet
 npm run create:mainnet
-npm run verify -- <state.json>
+npm run verify -- <state.json> [--allow-supply-increase | --expected-supply <uiAmount>]
+npm run mint:more -- --state <state.json> --to <wallet> --amount <uiAmount> --confirm
+npm run squads:mint -- status --multisig <pda> --mint <mint>
 
 node src/create-token.js [flags]
+node scripts/mint-more.js [flags]
+node scripts/squads-mint.js [flags]
 
   --dry-run              只打印计划，不发送交易
   --confirm              执行真实部署
@@ -451,6 +457,229 @@ npm run verify -- deployments/devnet-20261204-120000-abc123.json
 RPC_URL=https://your-rpc.example npm run verify -- deployments/mainnet-beta-....json
 ```
 
+默认验证要求链上 supply **精确等于**部署状态里的供应量。如果你在部署后有意增发，用显式策略验证：
+
+```bash
+# 链上 supply >= 部署时的供应量；仍检查 mint/freeze authority、decimals、ATA owner 和 metadata。
+npm run verify -- deployments/devnet-....json --allow-supply-increase
+
+# 要求链上 supply 精确等于增发后的目标总量（UI 单位，必须 >= 部署状态供应量）。
+npm run verify -- deployments/devnet-....json --expected-supply 1100000
+```
+
+`--allow-supply-increase` 和 `--expected-supply` 互斥。两种模式都不会再要求部署时的 recipient ATA 仍持有全部供应量；它们只要求 ATA 的 mint/owner 正确、余额不超过链上总供应量。摘要里的 `supplyCheck` 会记录 `mode`、部署时预期值、请求的预期值和实际链上值。
+
+## 后续增发（mint-more）
+
+只有在部署时**保留**了 mint authority，才能后续增发。仓库默认 `REVOKE_MINT_AUTHORITY=true`；如果你在部署前明确设置了 `REVOKE_MINT_AUTHORITY=false`，mint authority 会保留给 recipient（或你指定的 authority）。一旦撤销，任何工具都无法再增发。
+
+`mint-more` 是独立于部署流程的受控增发工具，不会重跑部署、不会创建新 mint，也不会覆盖部署状态。它只支持**单个 keypair** 作为 mint authority；如果 mint authority 是 Squads v4 多签 vault，请使用下一节的 [`squads-mint`](#squads-多签增发squads-mint)。硬件钱包仍需要外部签名流程。
+
+### 先做只读预检
+
+不带 `--confirm` 时只读取链上数据并打印计划，不创建 ATA，也不发送交易：
+
+```bash
+npm run mint:more -- \
+  --state deployments/devnet-20261204-120000-abc123.json \
+  --to <recipient-wallet> \
+  --amount 250000 \
+  --keypair ./authority.json
+```
+
+也可以直接指定 mint：
+
+```bash
+npm run mint:more -- \
+  --mint <mint-pubkey> \
+  --to <recipient-wallet> \
+  --amount 250000 \
+  --keypair ./authority.json \
+  --devnet
+```
+
+### 确认后发送
+
+```bash
+npm run mint:more -- \
+  --state deployments/devnet-20261204-120000-abc123.json \
+  --to <recipient-wallet> \
+  --amount 100000 \
+  --keypair ./authority.json \
+  --max-supply 1100000000 \
+  --confirm
+```
+
+主网必须同时满足：
+
+- `--mainnet`（或状态文件记录的 cluster 是 mainnet-beta）；
+- `--confirm`；
+- 环境变量 `I_MEAN_MAINNET=yes`；
+- RPC 返回的 genesis hash 确实是 mainnet；
+- authority keypair 与链上 mint authority 完全一致。
+
+示例：
+
+```bash
+I_MEAN_MAINNET=yes RPC_URL=https://your-mainnet-rpc.example \
+  npm run mint:more -- \
+  --mint <mint-pubkey> \
+  --to <recipient-wallet> \
+  --amount 100000 \
+  --keypair ./authority.json \
+  --mainnet \
+  --max-supply 1100000000 \
+  --confirm
+```
+
+### 参数
+
+| 参数 | 说明 |
+|---|---|
+| `--state <path>` | 完整的部署状态；从中读取 mint、cluster、decimals，要求 `status=complete` |
+| `--mint <pubkey>` | 直接指定 mint；与 `--state` 二选一 |
+| `--to <pubkey>` | 接收钱包；其 ATA 不存在时自动创建 |
+| `--amount <uiAmount>` | 人类可读数量，例如 `250000`、`250.5`；按链上 decimals 精确换算为 raw `u64` |
+| `--max-supply <uiAmount>` | 可选总供应上限；`current supply + amount` 不得超过它 |
+| `--keypair <path>` | mint authority keypair；同时支付手续费和 ATA rent；真实发送要求文件权限 `0600`，并确保有小额 SOL |
+| `--rpc <url>` | RPC 端点；自定义 URL 不会出现在日志或审计文件中 |
+| `--decimals <n>` | 可选预期 decimals；与链上不一致时拒绝 |
+| `--devnet` / `--mainnet` / `--testnet` / `--local` | 选择集群；与状态文件冲突时拒绝 |
+| `--confirm` | 真正创建 ATA 并发送 `mintTo`；省略时只做只读预检 |
+
+### 安全检查
+
+1. 读取 `--state` 或 `--mint`，要求状态完整（若使用状态文件）。
+2. 校验 RPC 传输安全（HTTPS，或 loopback local），再读取 genesis hash 并调用 `assertExpectedNetwork`。
+3. 主网发送额外要求 `I_MEAN_MAINNET=yes` 和 `--confirm`。
+4. 读取 mint，要求 loaded keypair 等于链上 mint authority；已撤销时直接拒绝。
+5. 校验 decimals（来自状态或 `--decimals`），拒绝 `<= 0`、超过 decimals 精度、超过 `u64` 的金额。
+6. 可选 cap 检查：`current supply + amount <= maxSupply`；同时防止 supply 溢出 `u64`。
+7. 只有 `--confirm` 才创建目标 ATA 并发送 `mintTo`。
+8. 发送后重新读取 mint 和 ATA，验证 supply delta 与目标余额；不一致就报错。
+9. 成功（或发送后验证失败）会写审计日志 `logs/mint-more-<timestamp>.json`，文件权限 `0600`，包含 mint、authority、recipient、amount、before/after supply、tx、cluster；不包含私钥，自定义 RPC 只记录 `custom: true`。
+
+建议每次增发都使用 `--max-supply`，并在增发后用第二个 RPC 或 explorer 独立核对 supply 和 recipient 余额。
+
+## Squads 多签增发（squads-mint）
+
+当 mint authority 是 [Squads v4](https://squads.so) 的 vault PDA 时，`mint-more` 的单 keypair 签名模型不适用。`squads-mint` 使用 Squads v4 的 vault transaction / proposal 流程完成同样的 SPL `mintTo`：`propose` → 成员 `approve` → `execute`。
+
+工具只信任链上 proposal：`approve` 和 `execute` 会解码 proposal 里的 vault transaction，实际 mint、recipient ATA 和金额都从链上指令读取，不接受命令行重新指定。执行后重新读取 supply 和 recipient 余额，要求两者的增量都精确等于 proposal 金额。
+
+### 前置条件
+
+- 一个 Squads v4 multisig（threshold 至少 1），成员 keypair 可用；
+- vault PDA 是链上 mint authority；
+- payer 有小额 SOL 支付 proposal rent、ATA rent 和手续费（propose 建议至少 0.02 SOL）；
+- 成员 keypair 权限 `0600`；主网发送还需要 `I_MEAN_MAINNET=yes`。
+
+### 1. 只读状态
+
+```bash
+npm run squads:mint -- status \
+  --multisig <multisig-pda> \
+  --vault <vault-pda> \
+  --mint <mint> \
+  --transaction-index <n> \
+  --devnet
+```
+
+不带 `--transaction-index` 时显示 multisig 成员、threshold、当前/下一个 transaction index、vault、mint、supply 和 vault ATA 余额。带 index 时还会解码并显示对应 proposal 的状态、approvals 和 `mintTo` 内容。
+
+### 2. 创建 proposal
+
+不带 `--confirm` 时是只读预检，不创建 ATA、不发送交易：
+
+```bash
+npm run squads:mint -- propose \
+  --multisig <multisig-pda> \
+  --mint <mint> \
+  --to <recipient-wallet> \
+  --amount 1000000 \
+  --max-supply 1100000 \
+  --keypair ./member-a.json \
+  --payer ./payer.json \
+  --devnet
+```
+
+确认后加 `--confirm`。propose 会：
+
+1. 校验 multisig 账户确实属于 Squads v4 程序；
+2. 从 multisig PDA 推导 vault，并要求它等于链上 mint authority；
+3. 精确换算 UI 金额到 raw `u64`，检查 `--max-supply`；
+4. 如果 recipient ATA 不存在，在**同一笔交易**里创建 ATA、vault transaction 和 proposal；
+5. 发送后重新读取链上 proposal，确认 mint、destination 和 amount 与预检完全一致；
+6. 打印 transaction index、proposal PDA、交易签名和审计日志路径。
+
+### 3. 成员批准
+
+每个成员用**自己的** keypair 运行一次：
+
+```bash
+npm run squads:mint -- approve \
+  --multisig <multisig-pda> \
+  --transaction-index <n> \
+  --keypair ./member-a.json \
+  --payer ./payer.json \
+  --devnet \
+  --confirm
+```
+
+达到 threshold 后状态会变成 `Approved`。`--keypair` 可以重复，仅建议在受控的测试环境里一次提交多个成员签名；生产环境应让每个成员独立批准。
+
+### 4. 执行并验证
+
+```bash
+npm run squads:mint -- execute \
+  --multisig <multisig-pda> \
+  --transaction-index <n> \
+  --keypair ./member-a.json \
+  --payer ./payer.json \
+  --devnet \
+  --confirm
+```
+
+execute 会要求 proposal 状态是 `Approved`、destination ATA 存在、review 后 supply 没有变化；发送后要求：
+
+- mint supply 增量精确等于 proposal 金额；
+- recipient ATA 余额增量精确等于 proposal 金额；
+- mint authority 仍然是 vault、decimals 未变。
+
+### Mainnet
+
+主网必须同时满足：
+
+- `--mainnet`（并确认 RPC 返回的 genesis hash 是 mainnet）；
+- `--confirm`；
+- `I_MEAN_MAINNET=yes`；
+- proposal 在链上可解码为唯一的 SPL `mintTo`，authority 是 vault，没有 address lookup table。
+
+示例：
+
+```bash
+I_MEAN_MAINNET=yes RPC_URL=https://your-mainnet-rpc.example \
+  npm run squads:mint -- propose \
+  --multisig <multisig-pda> \
+  --mint <mint> \
+  --to <recipient-wallet> \
+  --amount 1000000 \
+  --max-supply 1100000 \
+  --keypair ./member-a.json \
+  --payer ./payer.json \
+  --mainnet \
+  --confirm
+```
+
+### 安全与审计
+
+- 所有 RPC 写操作都走 HTTP polling，不使用 WebSocket。
+- 自定义 RPC URL 不出现在日志或审计文件中；错误信息里的 URL 会被替换为 `[redacted-url]`。
+- `propose`、`approve`、`execute` 都写 `logs/squads-mint-<timestamp>.json`（`0600`），包含 multisig、vault、mint、金额、transaction index、proposal 状态、approvals、签名和 supply 前后值；不包含私钥。
+- 失败或发送后验证失败也会写失败审计记录。
+- 不在工具内自动“凑签名”：每个批准都必须由对应成员 keypair 签名。
+- 官方 mint 和压力测试 mint 不应作为 devnet 演练目标；演练使用独立的测试 mint。
+
 ## 本地测试
 
 ### 单元 + 集成测试
@@ -466,7 +695,10 @@ npm test
 - genesis hash 网络识别；
 - 状态文件原子写入、拒绝覆盖、RPC 脱敏；
 - 部署引擎的完整流程、失败恢复、幂等、权限转移、供应量校验；
-- 独立验证；
+- 独立验证（含增发后的 `--allow-supply-increase` / `--expected-supply` 策略）；
+- mint-more 参数/金额/cap 解析、审计日志脱敏、bankrun 增发与权限/精度/cap 拒绝；
+- squads-mint 参数、vault/member/authority 校验、proposal 指令解码、审计脱敏；
+- off-curve PDA owner 的 ATA 推导与 bankrun 创建/增发回归。
 - bankrun 集成（如果 `.local/mpl_token_metadata.so` 存在）。
 
 ### Bankrun（进程内，最快）
@@ -474,11 +706,16 @@ npm test
 ```bash
 npm run fetch:mpl
 npm run smoke:bankrun
+npm run test:security
+npm run test:mint-more
+npm run test:squads
 ```
 
 `fetch:mpl` 会从主网 RPC 拉取 Metaplex Token Metadata 程序到 `.local/`。这个目录被 gitignore。
 
 如果只运行 `npm test` 而没有 `.so`，bankrun 测试会显示 skipped，不会假装通过。
+
+`test:mint-more` 覆盖保留 mint authority 的正向增发、目标 ATA 创建、只读预检、未授权/撤销 authority、decimals 不匹配和 max-supply cap。`test:squads` 覆盖 CLI 参数、vault/member/authority 校验、链上 `mintTo` 解码、主网门和审计日志；Squads 的完整 propose/approve/execute 需要 devnet smoke。
 
 ### 安全红队测试
 
@@ -574,9 +811,9 @@ npm run package
 - **RPC 是信任边界**：恶意 RPC 可以返回错误数据。使用可信 RPC，并在验证时换一个 RPC 复核。
 - **GitHub Pages 内容可变**：见“托管方式的现实限制”。
 - **Metadata immutable 不等于内容 immutable**：链上只冻结 URI。
-- **依赖审计**：当前 `npm audit` 会报告 `@solana/web3.js` v1 依赖链里的 `bigint-buffer` 等问题（3 high / 12 moderate）。不要盲目运行 `npm audit fix`，它建议把 `@solana/spl-token` 降到 `0.1.8`，那会破坏兼容性。迁移到 web3.js v3 / `@solana/kit` 是后续独立任务。
+- **依赖审计**：当前 `npm audit` 会报告 `@solana/web3.js` v1 依赖链里的 `bigint-buffer` 等问题（4 high / 13 moderate，其中包括 `@sqds/multisig` 自带的 `@solana/spl-token@0.3` 嵌套副本）。不要盲目运行 `npm audit fix`，它建议把 `@solana/spl-token` 降到 `0.1.8`，那会破坏兼容性。迁移到 web3.js v3 / `@solana/kit` 是后续独立任务。
 - **本地 smoke 需要 Linux x86_64 validator**：CI 会跑单元/集成测试和独立的 bankrun job；真实 `solana-test-validator` smoke 是开发者机器上的额外检查。
-- **没有多签/硬件钱包集成**：当前用文件 keypair。大额主网部署建议先用小额测试，或改用多签/硬件钱包流程。
+- **部署引擎仍是单 keypair**：部署和 `mint-more` 用文件 keypair；保留 mint authority 后可以用 `squads:mint` 做 Squads v4 多签增发。硬件钱包仍需外部签名流程。
 
 ### 报告安全问题
 
@@ -599,6 +836,8 @@ npm run package
 │   ├── build-metadata.js
 │   ├── fetch-mpl-program.js
 │   ├── get-solana-release.sh
+│   ├── mint-more.js             # 单 keypair 受控增发 CLI
+│   ├── squads-mint.js           # Squads 多签增发 CLI
 │   ├── package.sh
 │   ├── smoke-bankrun.js
 │   ├── smoke-local.sh
@@ -613,6 +852,9 @@ npm run package
 │   ├── keygen.js
 │   ├── metadata.js              # metadata 构建/校验/预检
 │   ├── metaplex.js              # 共享 Metaplex 指令构建
+│   ├── mint-more.js             # 单 keypair 增发校验、执行与审计
+│   ├── squads-mint.js           # Squads proposal/approve/execute 与链上解码
+│   ├── token-accounts.js        # 支持 off-curve PDA owner 的 ATA 推导
 │   ├── network.js               # genesis hash / 网络门
 │   ├── state.js                 # 原子状态文件 + RPC 脱敏
 │   ├── verify.js

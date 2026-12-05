@@ -34,6 +34,8 @@ jobs:
         run: npm run check
       - name: Unit and integration tests
         run: npm test
+      - name: Squads mint unit tests
+        run: npm run test:squads
 
   bankrun:
     name: bankrun
@@ -64,3 +66,5 @@ jobs:
         run: npm run smoke:bankrun
       - name: Bankrun security authority tests
         run: npm run test:security
+      - name: Bankrun mint-more tests
+        run: npm run test:mint-more
