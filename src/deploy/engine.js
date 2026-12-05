@@ -96,8 +96,36 @@ function validateStateForConfig(state, config) {
   requireMatch(state.token.metadataUri, config.metadataUri, 'metadata URI');
 }
 
-export async function verifyState({ config, chain, state }) {
-  const rawSupply = computeRawSupply(config.supply, config.decimals);
+export async function verifyState({
+  config,
+  chain,
+  state,
+  allowSupplyIncrease = false,
+  expectedSupplyRaw = null,
+}) {
+  if (allowSupplyIncrease && expectedSupplyRaw !== null) {
+    throw new Error(
+      'allowSupplyIncrease and expectedSupplyRaw are mutually exclusive',
+    );
+  }
+
+  const stateSupply = computeRawSupply(config.supply, config.decimals);
+  let supplyTarget = stateSupply;
+  let supplyMode = allowSupplyIncrease ? 'at-least' : 'exact';
+  if (expectedSupplyRaw !== null && expectedSupplyRaw !== undefined) {
+    try {
+      supplyTarget = BigInt(expectedSupplyRaw);
+    } catch {
+      throw new Error('expectedSupplyRaw must be an integer');
+    }
+    if (supplyTarget < stateSupply) {
+      throw new Error(
+        `expected supply ${supplyTarget} is below the deployment state supply ${stateSupply}`,
+      );
+    }
+    supplyMode = 'expected';
+  }
+
   const mint = await chain.getMint({ mint: state.mint });
   if (!mint) {
     throw new Error(`mint account ${state.mint} was not found`);
@@ -107,9 +135,16 @@ export async function verifyState({ config, chain, state }) {
       `mint decimals mismatch: expected ${config.decimals}, got ${mint.decimals}`,
     );
   }
-  if (BigInt(mint.supply) !== rawSupply) {
+  const observedSupply = BigInt(mint.supply);
+  if (supplyMode === 'at-least') {
+    if (observedSupply < stateSupply) {
+      throw new Error(
+        `mint supply is below the deployment state: expected at least ${stateSupply}, got ${observedSupply}`,
+      );
+    }
+  } else if (observedSupply !== supplyTarget) {
     throw new Error(
-      `mint supply mismatch: expected ${rawSupply}, got ${mint.supply}`,
+      `mint supply mismatch: expected ${supplyTarget}, got ${observedSupply}`,
     );
   }
   if (addressOrNull(mint.mintAuthority) !== state.expectedAuthorities.mint) {
@@ -139,9 +174,16 @@ export async function verifyState({ config, chain, state }) {
       `token account owner mismatch: expected ${config.recipient}, got ${account.owner}`,
     );
   }
-  if (BigInt(account.amount) !== rawSupply) {
+  const accountAmount = BigInt(account.amount);
+  if (supplyMode === 'exact') {
+    if (accountAmount !== stateSupply) {
+      throw new Error(
+        `token account supply mismatch: expected ${stateSupply}, got ${account.amount}`,
+      );
+    }
+  } else if (accountAmount > observedSupply) {
     throw new Error(
-      `token account supply mismatch: expected ${rawSupply}, got ${account.amount}`,
+      `token account balance ${account.amount} exceeds the mint supply ${observedSupply}`,
     );
   }
 

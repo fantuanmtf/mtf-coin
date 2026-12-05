@@ -92,6 +92,8 @@ Safety:
   - Exactly one of --state or --mint is required.
   - Without --confirm this is a read-only preflight; nothing is created or sent.
   - The loaded keypair must match the on-chain mint authority.
+  - This tool only supports a single-keypair authority. If the mint authority
+    is a Squads v4 vault PDA, use: npm run squads:mint -- --help
   - The authority keypair pays fees and ATA rent; keep a small SOL balance.
   - Mint decimals and the u64 amount are checked before sending.
   - A mainnet send requires both --confirm and I_MEAN_MAINNET=yes.

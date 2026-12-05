@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { Keypair } from '@solana/web3.js';
 
 import { deployToken } from '../../src/deploy/engine.js';
@@ -178,4 +180,174 @@ test('requires RPC_URL when the state contains a redacted custom RPC', async (t)
     logger: SILENT,
   });
   assert.equal(result.rpcUrl, 'https://api.devnet.solana.com');
+});
+
+test('accepts a post-inflation supply only with an explicit policy', async (t) => {
+  const { state, statePath, chain } = await setup(t);
+  await chain.mintTo({ amount: 1_000_000n });
+
+  await assert.rejects(
+    verifyDeployment({
+      statePath,
+      env: {},
+      connectionFactory: () => fakeConnection(state),
+      chainFactory: () => chain,
+      logger: SILENT,
+    }),
+    /mint supply mismatch/i,
+  );
+
+  const atLeast = await verifyDeployment({
+    statePath,
+    env: {},
+    connectionFactory: () => fakeConnection(state),
+    chainFactory: () => chain,
+    logger: SILENT,
+    allowSupplyIncrease: true,
+  });
+  assert.equal(atLeast.summary.supplyCheck.mode, 'at-least');
+  assert.equal(atLeast.summary.supplyCheck.stateExpectedRaw, '1000000000');
+  assert.equal(atLeast.summary.supplyCheck.observedRaw, '1001000000');
+  assert.equal(atLeast.summary.supplyCheck.observedUi, '1001');
+
+  const expected = await verifyDeployment({
+    statePath,
+    env: {},
+    connectionFactory: () => fakeConnection(state),
+    chainFactory: () => chain,
+    logger: SILENT,
+    expectedSupply: '1001',
+  });
+  assert.equal(expected.summary.supplyCheck.mode, 'expected');
+  assert.equal(expected.summary.supplyCheck.expectedRaw, '1001000000');
+
+  await assert.rejects(
+    verifyDeployment({
+      statePath,
+      env: {},
+      connectionFactory: () => fakeConnection(state),
+      chainFactory: () => chain,
+      logger: SILENT,
+      expectedSupply: '1000.5',
+    }),
+    /mint supply mismatch/i,
+  );
+  await assert.rejects(
+    verifyDeployment({
+      statePath,
+      env: {},
+      connectionFactory: () => fakeConnection(state),
+      chainFactory: () => chain,
+      logger: SILENT,
+      expectedSupply: '999',
+    }),
+    /below the deployment state supply/i,
+  );
+  await assert.rejects(
+    verifyDeployment({
+      statePath,
+      env: {},
+      connectionFactory: () => fakeConnection(state),
+      chainFactory: () => chain,
+      logger: SILENT,
+      allowSupplyIncrease: true,
+      expectedSupply: '1001',
+    }),
+    /mutually exclusive/i,
+  );
+});
+
+test('post-inflation verification still checks authorities and ownership', async (t) => {
+  const { state, statePath, chain } = await setup(t);
+  await chain.mintTo({ amount: 1_000_000n });
+
+  const mint = await chain.getMint({ mint: state.mint });
+  const tokenAccount = await chain.getTokenAccount({
+    tokenAccount: state.tokenAccount,
+  });
+
+  await assert.rejects(
+    verifyDeployment({
+      statePath,
+      env: {},
+      connectionFactory: () => fakeConnection(state),
+      chainFactory: () => ({
+        ...chain,
+        async getMint() {
+          return { ...mint, mintAuthority: 'wrong-authority' };
+        },
+      }),
+      logger: SILENT,
+      allowSupplyIncrease: true,
+    }),
+    /mint authority mismatch/i,
+  );
+
+  await assert.rejects(
+    verifyDeployment({
+      statePath,
+      env: {},
+      connectionFactory: () => fakeConnection(state),
+      chainFactory: () => ({
+        ...chain,
+        async getTokenAccount() {
+          return { ...tokenAccount, owner: 'wrong-owner' };
+        },
+      }),
+      logger: SILENT,
+      allowSupplyIncrease: true,
+    }),
+    /token account owner mismatch/i,
+  );
+
+  await assert.rejects(
+    verifyDeployment({
+      statePath,
+      env: {},
+      connectionFactory: () => fakeConnection(state),
+      chainFactory: () => ({
+        ...chain,
+        async getTokenAccount() {
+          return {
+            ...tokenAccount,
+            amount: BigInt(mint.supply) + 1n,
+          };
+        },
+      }),
+      logger: SILENT,
+      allowSupplyIncrease: true,
+    }),
+    /exceeds the mint supply/i,
+  );
+});
+
+test('the verify CLI documents and validates the supply policy flags', () => {
+  const script = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    '../../scripts/verify-deployment.js',
+  );
+  const help = execFileSync(process.execPath, [script, '--help'], {
+    encoding: 'utf8',
+  });
+  assert.match(help, /--allow-supply-increase/);
+  assert.match(help, /--expected-supply/);
+
+  assert.throws(
+    () =>
+      execFileSync(
+        process.execPath,
+        [
+          script,
+          'state.json',
+          '--allow-supply-increase',
+          '--expected-supply',
+          '1001',
+        ],
+        { encoding: 'utf8' },
+      ),
+    (error) => {
+      assert.match(error.stderr, /mutually exclusive/i);
+      return true;
+    },
+  );
 });

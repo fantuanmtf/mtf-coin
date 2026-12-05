@@ -13,24 +13,29 @@ Solana's consensus and the SPL Token/Metaplex programs are outside this
 repository's control. Do not test them by attacking public RPC providers,
 faucets, validators, or other users.
 
-## Current DevNet target
+## Current DevNet targets
 
-The current DevNet token is:
+The production DevNet token is:
 
-- mint: `GK1uy7hG9eQmKLpBebzAafsjr25nMsLG92uLAPaopAZh`
+- mint: `3RBqRCpHoCRg93i6KyfQomtVDkRZtibxZc1c7vCghbsb`
 - supply: `1,000,000,000` MTF, decimals `6`
 - mint authority: `null` (revoked)
 - freeze authority: `null` (revoked)
-- metadata: mutable, update authority `Bb1PUVW2aRS2dKRSdPsUtYk2JtrHG6VRZ81SbQoE18su`
-- holder: the recipient ATA controlled by `A2FLcUspPPBxyY59giyuJHY6QBBZmpepdavJrmC5EseH`
 
-The only privileged on-chain role left is the metadata update authority. A
-compromised `Bb1` key can replace the logo, description, or metadata URI, but
-it cannot mint or freeze tokens. A compromised `A2FL` key can transfer the
-supply.
+The multisig stress-test and rehearsal mints are separate:
 
-**Never run active attack transactions against this production DevNet mint.**
-The red-team script below creates its own disposable mint instead.
+- stress mint: `FQ5wxn1KcsvMQjAEUy7tqeXEdKZZcWqsDVMYK4Dc641o` (mint authority
+  is the Squads vault, not revoked);
+- rehearsal mint: `DuCRhL9eBSC98xoaGSihAjdM8T3ZASDuw6miUTica6Z` (mint authority
+  is the same Squads vault).
+
+**Never run active attack transactions against the production DevNet mint,
+the stress mint, or the rehearsal mint.** The red-team script below creates
+its own disposable mint instead. Squads mint rehearsal is a deliberate,
+approved `mintTo`, never an attack.
+
+Verify the current on-chain state with an explorer or `npm run verify` before
+citing any holder or metadata authority; those roles can change.
 
 ## 1. Unit and integration tests
 
@@ -41,8 +46,9 @@ npm test
 The suite covers configuration limits, metadata hashing and preflight,
 genesis-hash network checks, atomic state writes, append-only state files,
 RPC redaction, deployment resume/idempotency, authority transfers, supply
-checks, mint-more amount/cap parsing and audit redaction, and independent
-verification.
+checks, mint-more amount/cap parsing and audit redaction, Squads argument and
+proposal-decoding checks, off-curve PDA token accounts, post-inflation
+verification policies, and independent verification.
 
 ## 2. Bankrun authority suite
 
@@ -92,6 +98,75 @@ mint authority is a keypair. It covers:
 
 The suite skips itself when `.local/mpl_token_metadata.so` is missing. CI's
 `bankrun` job runs it after `test:security`.
+
+## 2c. Squads mint suite
+
+```bash
+npm run test:squads
+```
+
+`test:squads` is a unit suite; it does not send transactions. It covers:
+
+- command parsing for `status`, `propose`, `approve`, and `execute`;
+- mainnet confirmation, keypair permissions, and RPC credential refusal;
+- Squads member, threshold, vault PDA, and mint-authority checks;
+- exact UI-to-raw amounts, max-supply caps, and u64 limits;
+- decoding the on-chain vault transaction into exactly one SPL `mintTo` and
+  rejecting wrong programs, authorities, instruction counts, or lookup tables;
+- duplicate approvals and non-Approved executions;
+- audit-record redaction and mode `0600`.
+
+The full propose/approve/execute flow must be rehearsed on DevNet with a
+disposable mint and a test multisig. A manual smoke uses the same CLI:
+
+```bash
+torsocks npm run squads:mint -- status --multisig <pda> --vault <vault> --mint <test-mint> --devnet
+torsocks npm run squads:mint -- propose --multisig <pda> --mint <test-mint> \
+  --to <test-recipient> --amount 1 --max-supply <cap> \
+  --keypair <member-a.json> --payer <payer.json> --devnet --confirm
+torsocks npm run squads:mint -- approve --multisig <pda> --transaction-index <n> \
+  --keypair <member-a.json> --payer <payer.json> --devnet --confirm
+torsocks npm run squads:mint -- approve --multisig <pda> --transaction-index <n> \
+  --keypair <member-b.json> --payer <payer.json> --devnet --confirm
+torsocks npm run squads:mint -- execute --multisig <pda> --transaction-index <n> \
+  --keypair <member-a.json> --payer <payer.json> --devnet --confirm
+```
+
+Do not use the production, stress, or rehearsal mint for a destructive test.
+For those mints, only read-only `status` calls are appropriate unless the
+multisig members have explicitly approved a real inflation proposal.
+
+### Last verified DevNet smoke (2026-12-05)
+
+The production CLI was exercised end-to-end against the existing 2-of-3
+multisig (`13xm...`) and the disposable rehearsal mint
+`DuCRhL9eBSC98xoaGSihAjdM8T3ZASDuw6miUTica6Z` with a fresh recipient:
+
+- proposal index `3`, proposal PDA `GJh6FXiqohsEDJ3njT5yc7U1rq12JJNfhvDPieTLssqP`;
+- propose (ATA created atomically): `2dszqkCS1AdyjzcnBnaL2FMTL5RrFQMDG5Cj7fQmfm8GPACdBpU2c2yMyumonrd8PS9mTvr38NvXWxv2VM7hY9kJ`;
+- approve A: `7aRbivMVT37eS1t8RFXpMuPujzbthCb82gAnQoPQEeBnMr6t8WtRZ3mMfumTXnhfPfag6As25GJzu5f5JtsgKEp`;
+- approve B: `2XjJJWgj1do5ceAHmvtC1hxo8fqYopUsqxfHDWXy64z5XxDnEa5vDKUCWZabZrY9yKN6c4jnvjHGPFuNSV1XAcL7`;
+- execute: `35u3o8XnZQUzz3A6eZwCU1Z3N9AM8JzqmiYxJnD5ucdvHZLipvaSnh9qf5Y7wsBAwmvZ7ykQ6a6BhSfaKGkozFS1`;
+- mint supply `1,100,000` -> `1,100,001`; recipient delta `+1`; mint authority
+  remained the vault; freeze authority remained revoked;
+- `npm run verify -- <rehearsal-state> --expected-supply 1100001` passed,
+  including all six deployment transactions and the relaxed supply policy.
+
+The official `3RB...` mint and the stress `FQ5w...` mint were only read before
+and after; their supply and authorities were unchanged.
+
+## 2d. Post-inflation verification
+
+```bash
+npm run verify -- <state.json> --allow-supply-increase
+npm run verify -- <state.json> --expected-supply <uiAmount>
+```
+
+Default verification requires the exact deployment supply. The relaxed modes
+still check mint/freeze authority, decimals, metadata, ATA mint/owner, and every
+recorded transaction. `--allow-supply-increase` accepts any on-chain supply at
+or above the state; `--expected-supply` pins the exact post-inflation total.
+They are mutually exclusive.
 
 ## 3. DevNet red-team
 
@@ -149,7 +224,7 @@ npm run redteam:devnet -- \
 
 The script refuses to reuse a state unless the file is named `redteam-*.json`
 and the token is exactly `MTF Red Team` / `MTFRT`. This is a deliberate guard
-against accidentally pointing active attacks at the production `GK1...` mint.
+against accidentally pointing active attacks at the production `3RB...` mint or a multisig-managed test mint.
 
 ### Last verified run
 
@@ -164,7 +239,7 @@ Solana, or WalletConnect) and never hold private keys. Its security tests are
 different from the token tests:
 
 - **Mint pinning:** three tokens named MTF exist on DevNet. The wallet must
-  identify MTF by mint `GK1...`, not by name or symbol.
+  identify MTF by mint `3RB...`, not by name or symbol.
 - **Amount conversion:** `1 MTF = 1,000,000` raw units at 6 decimals. Test
   that the UI cannot send 1,000,000 MTF when the user typed 1.
 - **Recipient display:** show the full address or a verifiable chunked form;

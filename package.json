@@ -47,7 +47,9 @@
     "verify:local": "node scripts/verify-deployment.js",
     "check": "node scripts/check-syntax.js",
     "ci": "npm run metadata:check && npm run check && npm test",
-    "package": "bash scripts/package.sh"
+    "package": "bash scripts/package.sh",
+    "squads:mint": "node scripts/squads-mint.js",
+    "test:squads": "node --test test/unit/squads-mint.test.js"
   },
   "dependencies": {
     "@metaplex-foundation/mpl-token-metadata": "^4.0.0",
@@ -55,6 +57,7 @@
     "@metaplex-foundation/umi-bundle-defaults": "^1.6.0",
     "@solana/spl-token": "^0.4.15",
     "@solana/web3.js": "^1.99.0",
+    "@sqds/multisig": "2.1.4",
     "dotenv": "^18.0.10"
   },
   "devDependencies": {

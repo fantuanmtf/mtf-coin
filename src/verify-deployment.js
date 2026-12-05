@@ -8,6 +8,8 @@ import {
   assertRpcTransportSecurity,
   getGenesisHash,
 } from './network.js';
+import { computeRawSupply } from './metadata.js';
+import { formatRawAmount, parseUiAmount } from './mint-more.js';
 import { createStateStore } from './state.js';
 import { buildVerificationConfig, resolveVerificationRpc } from './verify.js';
 
@@ -34,9 +36,16 @@ export async function verifyDeployment({
   connectionFactory = (rpcUrl) => new Connection(rpcUrl, 'confirmed'),
   chainFactory = createWeb3Chain,
   logger = console,
+  allowSupplyIncrease = false,
+  expectedSupply = null,
 } = {}) {
   if (!statePath) {
     throw new Error('a deployment state path is required');
+  }
+  if (allowSupplyIncrease && expectedSupply !== null) {
+    throw new Error(
+      '--allow-supply-increase and --expected-supply are mutually exclusive',
+    );
   }
 
   const resolvedStatePath = path.resolve(statePath);
@@ -53,6 +62,30 @@ export async function verifyDeployment({
       throw new Error(`deployment state is missing ${field}`);
     }
   }
+
+  const stateSupplyRaw = computeRawSupply(
+    state.token.supply,
+    state.token.decimals,
+  );
+  let expectedSupplyRaw = null;
+  if (expectedSupply !== null && expectedSupply !== undefined) {
+    expectedSupplyRaw = parseUiAmount(String(expectedSupply), {
+      decimals: state.token.decimals,
+      field: 'expected supply',
+      allowZero: true,
+    });
+    if (expectedSupplyRaw < stateSupplyRaw) {
+      throw new Error(
+        `expected supply ${expectedSupplyRaw} is below the deployment state supply ${stateSupplyRaw}`,
+      );
+    }
+  }
+  const supplyMode =
+    expectedSupplyRaw !== null
+      ? 'expected'
+      : allowSupplyIncrease
+        ? 'at-least'
+        : 'exact';
 
   const rpcUrl = resolveVerificationRpc(state, env);
   assertRpcTransportSecurity(rpcUrl);
@@ -73,8 +106,19 @@ export async function verifyDeployment({
 
   const config = buildVerificationConfig(state, { rpcUrl });
   const chain = chainFactory({ connection, config, logger });
-  await verifyState({ config, chain, state });
+  await verifyState({
+    config,
+    chain,
+    state,
+    allowSupplyIncrease: supplyMode === 'at-least',
+    expectedSupplyRaw,
+  });
   log(logger, '[verify] mint, token account and metadata match the state');
+  if (supplyMode === 'at-least') {
+    log(logger, '[verify] supply is at least the deployment state supply');
+  } else if (supplyMode === 'expected') {
+    log(logger, '[verify] supply matches the requested expected supply');
+  }
 
   const transactions = [];
   for (const [label, signature] of Object.entries(state.signatures ?? {})) {
@@ -99,6 +143,8 @@ export async function verifyDeployment({
     log(logger, `[verify] transaction ${label} confirmed at slot ${transaction.slot}`);
   }
 
+  const observedMint = await chain.getMint({ mint: state.mint });
+  const observedSupply = BigInt(observedMint.supply);
   const summary = {
     statePath: resolvedStatePath,
     status: state.status,
@@ -113,6 +159,15 @@ export async function verifyDeployment({
       symbol: state.token.symbol,
       decimals: state.token.decimals,
       supply: state.token.supply,
+    },
+    supplyCheck: {
+      mode: supplyMode,
+      stateExpected: state.token.supply,
+      stateExpectedRaw: stateSupplyRaw.toString(),
+      expectedRaw:
+        expectedSupplyRaw === null ? null : expectedSupplyRaw.toString(),
+      observedRaw: observedSupply.toString(),
+      observedUi: formatRawAmount(observedSupply, state.token.decimals),
     },
     expectedAuthorities: state.expectedAuthorities,
     transactions,

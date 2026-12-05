@@ -15,7 +15,6 @@ import {
   createAssociatedTokenAccountInstruction,
   createInitializeMint2Instruction,
   getAccount,
-  getAssociatedTokenAddressSync,
   getMint,
   mintTo,
   setAuthority,
@@ -29,6 +28,7 @@ import {
   buildMetadataInstructions,
 } from '../metaplex.js';
 import { assertRpcTransportSecurity } from '../network.js';
+import { deriveAssociatedTokenAddress } from '../token-accounts.js';
 
 function addressOrNull(value) {
   return value ? value.toString() : null;
@@ -170,7 +170,7 @@ export function createWeb3Chain({ connection, config, logger = console }) {
     async getOrCreateTokenAccount({ mint, owner, payer }) {
       const mintKey = new PublicKey(mint);
       const ownerKey = new PublicKey(owner);
-      const tokenAccount = getAssociatedTokenAddressSync(mintKey, ownerKey);
+      const tokenAccount = deriveAssociatedTokenAddress({ mint, owner });
 
       const existing = await getTokenAccountInfo({
         tokenAccount: tokenAccount.toBase58(),
